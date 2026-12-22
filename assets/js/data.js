@@ -3,7 +3,8 @@
    Supports all 29 columns from source data
    ══════════════════════════════════════════════════ */
 
-const API_URL = "https://automation.openmindhelpline.com/webhook/mis-dashboard";
+const WEBHOOK_BASE = (window.WEBHOOK_BASE || "https://automation.openmindhelpline.com/webhook/").replace(/\/?$/, "/");
+const API_URL = WEBHOOK_BASE + "mis-dashboard";
 
 let allRows = [];
 let processList = [];
@@ -934,7 +935,7 @@ async function fetchData(processFilter) {
    apart from a single 12-branch UNION query so one bad branch (e.g. a collation
    mismatch) can't take down every insights panel at once; each endpoint fails
    on its own and the others still populate. */
-const INSIGHTS_BASE = "https://automation.openmindhelpline.com/webhook/";
+const INSIGHTS_BASE = WEBHOOK_BASE;
 const INSIGHTS_ENDPOINTS = [
   'tracker-training', 'tracker-quality', 'tracker-downtime', 'tracker-conversion',
   'tracker-ob-activity', 'tracker-hourly', 'tracker-fresh-calls', 'tracker-stg-tagging',

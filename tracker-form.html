@@ -6,6 +6,8 @@
 <title>Process Tracker — MIS Command Center</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.47.0/tabler-icons.min.css">
 <link rel="stylesheet" href="assets/css/style.css">
+  <script src="assets/js/config.js"></script>
+
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3/lib/msal-browser.min.js"></script>
 <style>
   body { overflow-y: auto; background: var(--bg);
@@ -326,11 +328,12 @@
 </div>
 
 <script>
-const WEBHOOK_URL = 'https://automation.openmindhelpline.com/webhook/unified-tracker-form';
-const LAST_SUBMISSIONS_URL = 'https://automation.openmindhelpline.com/webhook/tracker-last-submissions';
-const ONDC_AGENT_NAMES_URL = 'https://automation.openmindhelpline.com/webhook/tracker-ondc-agent-names';
-const RESMED_FLAGGED_TAGS_URL = 'https://automation.openmindhelpline.com/webhook/resmed-flagged-tags';
-const RESMED_SEND_REPORT_URL = 'https://automation.openmindhelpline.com/webhook/resmed-send-daily-report';
+const WEBHOOK_BASE = (window.WEBHOOK_BASE || 'https://automation.openmindhelpline.com/webhook/').replace(/\/?$/, '/');
+const WEBHOOK_URL = WEBHOOK_BASE + 'unified-tracker-form';
+const LAST_SUBMISSIONS_URL = WEBHOOK_BASE + 'tracker-last-submissions';
+const ONDC_AGENT_NAMES_URL = WEBHOOK_BASE + 'tracker-ondc-agent-names';
+const RESMED_FLAGGED_TAGS_URL = WEBHOOK_BASE + 'resmed-flagged-tags';
+const RESMED_SEND_REPORT_URL = WEBHOOK_BASE + 'resmed-send-daily-report';
 
 /* Microsoft login (MSAL Browser) — auto-fills who filled out the form (audited_by)
    instead of a free-text name field. Same Azure AD app used elsewhere at Open Mind;
@@ -346,7 +349,12 @@ const msalConfig = {
   cache: { cacheLocation: 'sessionStorage', storeAuthStateInCookie: false }
 };
 const loginRequest = { scopes: ['User.Read', 'email', 'openid', 'profile'] };
-const msalInstance = new msal.PublicClientApplication(msalConfig);
+// Loopback origins are not registered as Azure SPA redirect URIs (AADSTS50011),
+// so use a local dev session on localhost/127.0.0.1 only. Hosted pages use MSAL.
+const IS_LOCAL_DEV = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
+const DEV_EMAIL = (new URLSearchParams(window.location.search).get('devUser') || 'inder@openmind.in').toLowerCase().trim();
+const DEV_ACCOUNT = { name: DEV_EMAIL.split('@')[0], username: DEV_EMAIL };
+const msalInstance = IS_LOCAL_DEV ? null : new msal.PublicClientApplication(msalConfig);
 let currentUser = null;
 
 function setSignedOutUI() {
@@ -428,6 +436,11 @@ function setSignedInUI(account) {
 async function handleSignIn() {
   const statusText = document.getElementById('authStatusText');
   try {
+    if (IS_LOCAL_DEV) {
+      sessionStorage.removeItem('devAuthSignedOut');
+      setSignedInUI(DEV_ACCOUNT);
+      return;
+    }
     statusText.textContent = 'Signing in…';
     const result = await msalInstance.loginPopup(loginRequest);
     msalInstance.setActiveAccount(result.account);
@@ -439,6 +452,11 @@ async function handleSignIn() {
 }
 
 async function handleSignOut() {
+  if (IS_LOCAL_DEV) {
+    sessionStorage.setItem('devAuthSignedOut', '1');
+    setSignedOutUI();
+    return;
+  }
   const account = msalInstance.getActiveAccount();
   try {
     await msalInstance.logoutPopup({ account });
@@ -447,6 +465,11 @@ async function handleSignOut() {
 }
 
 async function initAuth() {
+  if (IS_LOCAL_DEV) {
+    if (sessionStorage.getItem('devAuthSignedOut') === '1') setSignedOutUI();
+    else setSignedInUI(DEV_ACCOUNT);
+    return;
+  }
   try {
     await msalInstance.initialize();
     await msalInstance.handleRedirectPromise();

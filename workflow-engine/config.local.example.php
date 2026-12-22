@@ -1,0 +1,17 @@
+<?php
+// Copy this file to workflow-engine/config.local.php and fill in real values.
+// config.local.php is gitignored.
+
+return [
+    'mysql' => [
+        'host' => '127.0.0.1',
+        'port' => '3306',
+        'database' => 'calls',
+        'username' => 'db_user',
+        'password' => 'db_password',
+        'charset' => 'utf8mb4',
+    ],
+    // Optional:
+    // 'node_bin' => 'node',
+    // 'workflows_dir' => realpath(__DIR__ . '/..'),
+];

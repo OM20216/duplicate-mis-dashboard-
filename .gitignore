@@ -1,0 +1,7 @@
+﻿# Local secrets / runtime files
+workflow-engine/config.local.php
+workflow-engine/storage_schedule.json
+
+# OS/editor noise
+.DS_Store
+Thumbs.db

@@ -29,7 +29,18 @@ const authMsalConfig = {
   cache: { cacheLocation: 'sessionStorage', storeAuthStateInCookie: false }
 };
 const authLoginRequest = { scopes: ['User.Read', 'email', 'openid', 'profile'] };
-const authMsalInstance = new msal.PublicClientApplication(authMsalConfig);
+
+/* Local development mode: loopback origins (localhost / 127.0.0.1) are not
+   registered as SPA redirect URIs in Azure, so MSAL sign-in there fails with
+   AADSTS50011. Use a local dev session on loopback only; all hosted origins
+   continue to use real Microsoft sign-in unchanged.
+   Optional: add ?devUser=someone@openmind.in to test another allowlisted role. */
+const IS_LOCAL_DEV = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
+const authMsalInstance = IS_LOCAL_DEV ? null : new msal.PublicClientApplication(authMsalConfig);
+const DEV_AUTH_ACCOUNT = (() => {
+  const email = (new URLSearchParams(window.location.search).get('devUser') || window.DEV_AUTH_EMAIL || 'inder@openmind.in').toLowerCase().trim();
+  return { name: email.split('@')[0], username: email };
+})();
 
 const AUTH = {
   user: null,
@@ -42,11 +53,20 @@ const AUTH = {
     return this.access;
   },
 
+  _devSignIn() {
+    sessionStorage.removeItem('devAuthSignedOut');
+    return this._resolve(DEV_AUTH_ACCOUNT);
+  },
+
   /* Silently restores a prior session if one exists (page refresh, tab reopen).
      Returns the access entry if signed in AND allowlisted, otherwise null —
      null covers both "not signed in" and "signed in but not authorized",
      the caller distinguishes those via AUTH.user being set or not. */
   async restoreSession() {
+    if (IS_LOCAL_DEV) {
+      if (sessionStorage.getItem('devAuthSignedOut') === '1') return null;
+      return this._devSignIn();
+    }
     await authMsalInstance.initialize();
     await authMsalInstance.handleRedirectPromise();
     const accounts = authMsalInstance.getAllAccounts();
@@ -56,12 +76,19 @@ const AUTH = {
   },
 
   async signIn() {
+    if (IS_LOCAL_DEV) return this._devSignIn();
     const result = await authMsalInstance.loginPopup(authLoginRequest);
     authMsalInstance.setActiveAccount(result.account);
     return this._resolve(result.account);
   },
 
   async signOut() {
+    if (IS_LOCAL_DEV) {
+      sessionStorage.setItem('devAuthSignedOut', '1');
+      this.user = null;
+      this.access = null;
+      return;
+    }
     const account = authMsalInstance.getActiveAccount();
     try { await authMsalInstance.logoutPopup({ account }); } catch (err) { /* proceed regardless */ }
     this.user = null;

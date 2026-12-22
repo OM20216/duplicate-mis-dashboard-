@@ -5,7 +5,7 @@
    dashboard's own period selector.
    ══════════════════════════════════════════════════ */
 
-const AUDIT_EXPORT_URL = 'https://automation.openmindhelpline.com/webhook/call-audit-export';
+const AUDIT_EXPORT_URL = ((window.WEBHOOK_BASE || 'https://automation.openmindhelpline.com/webhook/').replace(/\/?$/, '/')) + 'call-audit-export';
 
 function renderReports() {
   const container = document.getElementById('viewReports');
