@@ -35,6 +35,47 @@ function json_out($data, int $status = 200): void {
     exit;
 }
 
+/* Proxy selected webhooks to the upstream n8n instance so the dashboard keeps
+   showing the exact same numbers/outcomes for endpoints whose source data is not
+   staged locally (SharePoint/Excel HST & PSRI attendance, external CRM DBs, etc.).
+   Returns true when a response was sent, false on network/config failure. */
+function proxy_webhook(string $path, string $method, array $cfg, string $qs): bool
+{
+    $upstream = rtrim((string) ($cfg['webhook_upstream'] ?? ''), '/');
+    if ($upstream === '' || !function_exists('curl_init')) return false;
+    $url = $upstream . '/' . rawurlencode($path) . ($qs !== '' ? '?' . $qs : '');
+    $body = file_get_contents('php://input');
+    $ch = curl_init($url);
+    $headers = ['Accept: application/json'];
+    if ($body !== '' && $body !== false) $headers[] = 'Content-Type: ' . ($_SERVER['CONTENT_TYPE'] ?? 'application/json');
+    curl_setopt_array($ch, [
+        CURLOPT_CUSTOMREQUEST => $method,
+        CURLOPT_POSTFIELDS => ($method === 'GET' || $method === 'HEAD') ? null : $body,
+        CURLOPT_HTTPHEADER => $headers,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT => 30,
+    ]);
+    $resp = curl_exec($ch);
+    $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $ctype = (string) curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    if ($resp === false || $status <= 0 || $status >= 500) {
+        header('X-Proxy-Fail: status=' . $status . ' err=' . $err);
+        return false;
+    }
+    // Upstream n8n sometimes returns 200 with an empty body for "no rows".
+    // Normalise to [] so the frontend's res.json() succeeds cleanly.
+    if ($resp === '' && $status >= 200 && $status < 300) $resp = '[]';
+    http_response_code($status);
+    header('Content-Type: ' . ($ctype !== '' ? $ctype : 'application/json; charset=utf-8'));
+    header('Access-Control-Allow-Origin: *');
+    echo $resp;
+    return true;
+}
+
 function serve_static(string $projectRoot, string $uri): bool {
     $map = [
         '/' => '/index.html',
@@ -142,8 +183,26 @@ if ($uri === '/api/run-schedule' && $method === 'POST') {
 // Webhook dispatch: /webhook/<path>  (matches n8n webhook base used by the dashboard)
 if (preg_match('#^/webhook/(.+)$#', $uri, $m)) {
     $hookPath = $m[1];
-    // DB-backed handlers for endpoints whose workflow JSON exports are not in
-    // this repo (or whose n8n OAuth connectors are not configured locally).
+    // Endpoints whose local DB-backed output has been verified against the
+    // upstream n8n webhook (or which only work locally). Serve these first so
+    // the main dashboard does not depend on the upstream server.
+    $localFirst = [
+        'mis-dashboard', 'call-audit-export', 'tracker-last-submissions',
+        'resmed-flagged-tags', 'unified-tracker-form',
+    ];
+    if (in_array($hookPath, $localFirst, true) && BuiltinEndpoints::has($hookPath)) {
+        try {
+            $body = json_decode(file_get_contents('php://input'), true);
+            json_out(BuiltinEndpoints::handle($hookPath, $method, $_GET, is_array($body) ? $body : []));
+        } catch (Throwable $e) {
+            json_out(['error' => $e->getMessage(), 'endpoint' => $hookPath], 500);
+        }
+    }
+    // All other endpoints: proxy to upstream n8n to preserve exact numbers
+    // (HST summary, PSRI attendance, tracker insights, CRM productivity).
+    $qs = $_SERVER['QUERY_STRING'] ?? '';
+    if (proxy_webhook($hookPath, $method, $cfg, $qs)) exit;
+    // Fallback when upstream is unavailable: use the local DB-backed handler.
     if (BuiltinEndpoints::has($hookPath)) {
         try {
             $body = json_decode(file_get_contents('php://input'), true);

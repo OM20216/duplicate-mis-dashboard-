@@ -17,12 +17,16 @@ $cfg = [
     'workflows_dir' => realpath(__DIR__ . '/..'),
     // Node binary used to execute n8n "Code" (JavaScript) nodes.
     'node_bin' => getenv('NODE_BIN') ?: 'node',
+    // Upstream n8n webhook base used for endpoints whose data source (SharePoint
+    // Excel, external CRM DBs, etc.) is not staged in the local MySQL server.
+    // Set to '' to disable proxying and rely on local handlers/workflows only.
+    'webhook_upstream' => getenv('WEBHOOK_UPSTREAM') ?: 'https://automation.openmindhelpline.com/webhook/',
 ];
 
 if (isset($localCfg['mysql']) && is_array($localCfg['mysql'])) {
     $cfg['mysql'] = array_merge($cfg['mysql'], $localCfg['mysql']);
 }
-foreach (['workflows_dir', 'node_bin'] as $k) {
+foreach (['workflows_dir', 'node_bin', 'webhook_upstream'] as $k) {
     if (isset($localCfg[$k]) && $localCfg[$k] !== '') $cfg[$k] = $localCfg[$k];
 }
 

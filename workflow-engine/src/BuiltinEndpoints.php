@@ -12,9 +12,9 @@ class BuiltinEndpoints
 {
     private const COMBINED_COLUMNS = [
         'Date' => 'report_date',
-        'Process Name' => 'process_name',
         'Agent' => 'agent',
         'SIP' => 'sip',
+        'Process Name' => 'process_name',
         'Agent Mapped' => 'agent_mapped',
         'Login Time' => 'login_time',
         'Total Inbound Calls' => 'total_inbound_calls',
@@ -40,39 +40,37 @@ class BuiltinEndpoints
         'IB TT' => 'ib_tt',
         'OB TT' => 'ob_tt',
         'Non Trading' => 'non_trading',
-        'Fresh CRM Case Lots' => 'fresh_crm_case_lots',
+        'Fresh CRM Case(LOTS)' => 'fresh_crm_case_lots',
         'Queue Missed' => 'queue_missed',
         'IVR Missed' => 'ivr_missed',
         'Service Missed' => 'service_missed',
-        'Appreciation' => 'appreciation',
-        'Escalation' => 'escalation',
-        'Callback on Missed Call' => 'callback_on_missed_call',
-        'Appreciation Count' => 'appreciation_count',
-        'Escalation Count' => 'escalation_count',
-        'CRM Total Cases' => 'crm_total_cases',
-        'CRM Inbound Cases' => 'crm_inbound_cases',
-        'CRM Outbound Cases' => 'crm_outbound_cases',
-        'Open' => 'crm_escalation_open',
-        'Pending from field' => 'crm_escalation_pending_field',
-        'Pending from RHC' => 'crm_escalation_pending_rhc',
+        'Appreciation' => 'appreciation_count',
+        'Escalation' => 'escalation_count',
+        'Call Back on Missed Call' => 'callback_on_missed_call',
         'Training Duration' => 'training_time',
         'Closed' => 'closed_cases',
         'Partial Closed' => 'partial_closed_cases',
+        'Case Logged Counts' => 'crm_total_cases',
+        'Open' => 'crm_escalation_open',
+        'Pending from field' => 'crm_escalation_pending_field',
+        'Pending from RHC' => 'crm_escalation_pending_rhc',
         'Missed Working Hours' => 'missed_working_hours',
         'Missed Non-Working Hours' => 'missed_non_working_hours',
         'IB Offered Working Hours' => 'ib_offered_working_hours',
         'IB Offered Non-Working Hours' => 'ib_offered_non_working_hours',
         'IB Answered Working Hours' => 'ib_answered_working_hours',
         'SLA 15s Answered Working Hours' => 'sla_15s_answered_working_hours',
-        'Pick Time Sum IB Sec' => 'pick_time_sum_ib_sec',
-        'Pick Time Count IB' => 'pick_time_count_ib',
-        'Pick Time Sum OB Sec' => 'pick_time_sum_ob_sec',
-        'Pick Time Count OB' => 'pick_time_count_ob',
         'Queue Missed (WH)' => 'queue_missed_wh',
         'IVR Missed (WH)' => 'ivr_missed_wh',
         'Service Missed (WH)' => 'service_missed_wh',
         'Agent Missed IB (WH)' => 'agent_missed_ib_wh',
         'Agent Missed IB WH Total' => 'agent_missed_ib_wh_total',
+        'CRM Inbound Cases' => 'crm_inbound_cases',
+        'CRM Outbound Cases' => 'crm_outbound_cases',
+        'Pick Time Sum IB Sec' => 'pick_time_sum_ib_sec',
+        'Pick Time Count IB' => 'pick_time_count_ib',
+        'Pick Time Sum OB Sec' => 'pick_time_sum_ob_sec',
+        'Pick Time Count OB' => 'pick_time_count_ob',
     ];
 
     /* Endpoints handled here, in priority order over workflow JSON files. */
@@ -227,7 +225,7 @@ class BuiltinEndpoints
                 $params[] = $process;
             }
         }
-        $rows = DB::query("SELECT * FROM combined_summary $where", $params);
+        $rows = DB::query("SELECT * FROM combined_summary $where ORDER BY report_date, process_name, agent", $params);
         $out = [];
         foreach ($rows as $r) {
             $row = [];
@@ -236,8 +234,6 @@ class BuiltinEndpoints
                 if ($col === 'report_date' && $v) $v = substr((string) $v, 0, 10);
                 $row[$label] = $v;
             }
-            $row['Email Handled'] = $r['email_sent'] ?? 0;
-            $row['E-Mail Handled'] = $r['email_received'] ?? 0;
             $out[] = $row;
         }
         return $out;
