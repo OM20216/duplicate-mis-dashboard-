@@ -6,24 +6,11 @@
    matter what organization they belong to.
    ══════════════════════════════════════════════════ */
 
-const ACCESS_MAP = {
-  'inder@openmind.in': { role: 'admin' },
-  'amandeep@openmind.in': { role: 'user', processes: ['Baxter', 'ResMed', 'PSRI', 'LOTS', 'Infres', 'VMM', 'Nihon', 'Facility', 'ONDC'] },
-  'naveen@openmind.in': { role: 'user', processes: ['Baxter', 'ResMed', 'PSRI', 'LOTS', 'Infres', 'VMM', 'Nihon', 'Facility', 'ONDC'] },
-  'reenu.gupta@openmind.in': { role: 'user', processes: ['Baxter'] },
-  'sagarika@openmind.in': { role: 'user', processes: ['ResMed'] },
-  'shivani@openmind.in': { role: 'user', processes: ['PSRI'] },
-  'kajal@openmind.in': { role: 'user', processes: ['LOTS', 'Infres', 'VMM', 'Nihon', 'Facility'] },
-  'deepansh@openmind.in': { role: 'user', processes: ['LOTS', 'Infres', 'VMM', 'Nihon', 'Facility', 'ONDC'] },
-  'harvinder@openmind.in': { role: 'user', processes: ['ONDC'] },
-  'kapil@openmind.in': { role: 'user', processes: ['Baxter', 'ResMed', 'PSRI', 'LOTS', 'Infres', 'VMM', 'Nihon', 'Facility', 'ONDC'] },
-  'rashmi@openmind.in': { role: 'user', processes: ['Baxter'] }
-};
-
 const authMsalConfig = {
   auth: {
     clientId: 'b8cda595-fd20-4d3c-a0e4-9cdf62af2028',
-    authority: 'https://login.microsoftonline.com/common',
+    // Company tenant only; must match auth.tenant_id in workflow-engine/config.php.
+    authority: 'https://login.microsoftonline.com/6fb82fad-19c7-41e5-b5e1-e7e1b02b0323',
     redirectUri: window.location.origin + window.location.pathname
   },
   cache: { cacheLocation: 'sessionStorage', storeAuthStateInCookie: false }
@@ -46,16 +33,25 @@ const AUTH = {
   user: null,
   access: null,
 
-  _resolve(account) {
-    const email = (account.username || '').toLowerCase().trim();
-    this.user = { name: account.name || email, email };
-    this.access = ACCESS_MAP[email] || null;
+  /* The server decides who has access (workflow-engine/access.php). */
+  _apply(session) {
+    this.user = session.user;
+    this.access = session.access || null;
     return this.access;
+  },
+
+  async _startSession(credentials) {
+    const res = await fetch('/api/session', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(credentials)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.message || ('Server responded ' + res.status));
+    return this._apply(body);
   },
 
   _devSignIn() {
     sessionStorage.removeItem('devAuthSignedOut');
-    return this._resolve(DEV_AUTH_ACCOUNT);
+    return this._startSession({ devUser: DEV_AUTH_ACCOUNT.username });
   },
 
   /* Silently restores a prior session if one exists (page refresh, tab reopen).
@@ -70,19 +66,30 @@ const AUTH = {
     await authMsalInstance.initialize();
     await authMsalInstance.handleRedirectPromise();
     const accounts = authMsalInstance.getAllAccounts();
+    if (accounts.length) authMsalInstance.setActiveAccount(accounts[0]);
+
+    const res = await fetch('/api/session');
+    if (res.ok) return this._apply(await res.json());
+
+    // Server session expired but Microsoft still knows this user.
     if (!accounts.length) return null;
-    authMsalInstance.setActiveAccount(accounts[0]);
-    return this._resolve(accounts[0]);
+    try {
+      const token = await authMsalInstance.acquireTokenSilent({ ...authLoginRequest, account: accounts[0], forceRefresh: true });
+      return await this._startSession({ idToken: token.idToken });
+    } catch (err) {
+      return null; // ask them to sign in again
+    }
   },
 
   async signIn() {
     if (IS_LOCAL_DEV) return this._devSignIn();
     const result = await authMsalInstance.loginPopup(authLoginRequest);
     authMsalInstance.setActiveAccount(result.account);
-    return this._resolve(result.account);
+    return this._startSession({ idToken: result.idToken });
   },
 
   async signOut() {
+    await fetch('/api/session', { method: 'DELETE' }).catch(() => {});
     if (IS_LOCAL_DEV) {
       sessionStorage.setItem('devAuthSignedOut', '1');
       this.user = null;

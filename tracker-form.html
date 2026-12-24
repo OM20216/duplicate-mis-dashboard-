@@ -9,6 +9,7 @@
   <script src="assets/js/config.js"></script>
 
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3/lib/msal-browser.min.js"></script>
+<script src="assets/js/auth.js"></script>
 <style>
   body { overflow-y: auto; background: var(--bg);
     background-image: radial-gradient(ellipse at 20% 0%, rgba(37,99,235,0.06) 0%, transparent 60%),
@@ -335,26 +336,8 @@ const ONDC_AGENT_NAMES_URL = WEBHOOK_BASE + 'tracker-ondc-agent-names';
 const RESMED_FLAGGED_TAGS_URL = WEBHOOK_BASE + 'resmed-flagged-tags';
 const RESMED_SEND_REPORT_URL = WEBHOOK_BASE + 'resmed-send-daily-report';
 
-/* Microsoft login (MSAL Browser) — auto-fills who filled out the form (audited_by)
-   instead of a free-text name field. Same Azure AD app used elsewhere at Open Mind;
-   redirectUri is derived at runtime so it matches wherever this page is hosted —
-   that exact URL still needs to be added under Azure Portal > App Registrations >
-   this app > Authentication > Add a platform > Single-page application. */
-const msalConfig = {
-  auth: {
-    clientId: 'b8cda595-fd20-4d3c-a0e4-9cdf62af2028',
-    authority: 'https://login.microsoftonline.com/common',
-    redirectUri: window.location.origin + window.location.pathname
-  },
-  cache: { cacheLocation: 'sessionStorage', storeAuthStateInCookie: false }
-};
-const loginRequest = { scopes: ['User.Read', 'email', 'openid', 'profile'] };
-// Loopback origins are not registered as Azure SPA redirect URIs (AADSTS50011),
-// so use a local dev session on localhost/127.0.0.1 only. Hosted pages use MSAL.
-const IS_LOCAL_DEV = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
-const DEV_EMAIL = (new URLSearchParams(window.location.search).get('devUser') || 'inder@openmind.in').toLowerCase().trim();
-const DEV_ACCOUNT = { name: DEV_EMAIL.split('@')[0], username: DEV_EMAIL };
-const msalInstance = IS_LOCAL_DEV ? null : new msal.PublicClientApplication(msalConfig);
+/* Sign-in is shared with the dashboard (assets/js/auth.js). Any company account
+   may submit entries; the server records the signed-in name as audited_by. */
 let currentUser = null;
 
 function setSignedOutUI() {
@@ -421,8 +404,8 @@ async function loadLastSubmissions() {
   }
 }
 
-function setSignedInUI(account) {
-  currentUser = { name: account.name || account.username, email: account.username };
+function setSignedInUI(user) {
+  currentUser = user;
   const banner = document.getElementById('authBanner');
   banner.classList.add('signed-in');
   document.getElementById('authStatusText').textContent = 'Signed in as ' + currentUser.name + ' (' + currentUser.email + ')';
@@ -436,15 +419,9 @@ function setSignedInUI(account) {
 async function handleSignIn() {
   const statusText = document.getElementById('authStatusText');
   try {
-    if (IS_LOCAL_DEV) {
-      sessionStorage.removeItem('devAuthSignedOut');
-      setSignedInUI(DEV_ACCOUNT);
-      return;
-    }
     statusText.textContent = 'Signing in…';
-    const result = await msalInstance.loginPopup(loginRequest);
-    msalInstance.setActiveAccount(result.account);
-    setSignedInUI(result.account);
+    await AUTH.signIn();
+    setSignedInUI(AUTH.user);
   } catch (err) {
     setSignedOutUI();
     statusText.textContent = 'Sign-in failed: ' + err.message;
@@ -452,34 +429,15 @@ async function handleSignIn() {
 }
 
 async function handleSignOut() {
-  if (IS_LOCAL_DEV) {
-    sessionStorage.setItem('devAuthSignedOut', '1');
-    setSignedOutUI();
-    return;
-  }
-  const account = msalInstance.getActiveAccount();
-  try {
-    await msalInstance.logoutPopup({ account });
-  } catch (err) { /* proceed to local sign-out UI regardless */ }
+  await AUTH.signOut();
   setSignedOutUI();
 }
 
 async function initAuth() {
-  if (IS_LOCAL_DEV) {
-    if (sessionStorage.getItem('devAuthSignedOut') === '1') setSignedOutUI();
-    else setSignedInUI(DEV_ACCOUNT);
-    return;
-  }
   try {
-    await msalInstance.initialize();
-    await msalInstance.handleRedirectPromise();
-    const accounts = msalInstance.getAllAccounts();
-    if (accounts.length > 0) {
-      msalInstance.setActiveAccount(accounts[0]);
-      setSignedInUI(accounts[0]);
-    } else {
-      setSignedOutUI();
-    }
+    await AUTH.restoreSession();
+    if (AUTH.user) setSignedInUI(AUTH.user);
+    else setSignedOutUI();
   } catch (err) {
     setSignedOutUI();
     document.getElementById('authStatusText').textContent = 'Sign-in unavailable: ' + err.message;

@@ -75,7 +75,7 @@
       const [status, setStatus] = useState('');
       const [testUrl, setTestUrl] = useState('');
 
-      useEffect(()=>{ fetch(API + '/api/workflows').then(r=>r.json()).then(d=>setWorkflows(d.workflows||[])); },[]);
+      useEffect(()=>{ fetch(API + '/api/workflows').then(r=>{ if (r.status === 401 || r.status === 403) location.href = '/'; return r.json(); }).then(d=>setWorkflows(d.workflows||[])); },[]);
 
       const load = useCallback(async (wf)=>{
         setCurrent(wf); setSelected(null); setStatus('Loading...');

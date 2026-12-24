@@ -6,6 +6,7 @@ class Runner
     public Workflow $wf;
     public array $nodeOutputs = []; // nodeName => [items]
     public array $context = [];
+    private ?array $expressionItems = null; // what $input.all() sees; null = the current item only
     private array $mergeArrived = []; // mergeNodeName => [fromNodeName => true]
 
     public function __construct(Workflow $wf, array $context = [])
@@ -103,7 +104,7 @@ class Runner
             case 'n8n-nodes-base.code':
                 return $this->runCodeNode($params['jsCode'] ?? '', $items, $name);
             case 'n8n-nodes-base.mySql':
-                return $this->runMySqlNode($params, $items, $name);
+                return $this->runMySqlNode($params, $items, $name, $node['credentials']['mySql']['name'] ?? '');
             case 'n8n-nodes-base.httpRequest':
                 return $this->runHttpRequestNode($params, $items, $name);
             case 'n8n-nodes-base.merge':
@@ -114,6 +115,11 @@ class Runner
                 return ['items' => $items];
             case 'n8n-nodes-base.gmail':
             case 'n8n-nodes-base.microsoftOutlook':
+                // Reading mail feeds data into later nodes: passing input through
+                // would save wrong numbers (e.g. zero email_tags), so stop here.
+                if (($params['operation'] ?? 'send') === 'getAll') {
+                    throw new \RuntimeException("Node '$name' reads a mailbox, which is not connected yet");
+                }
                 // Connector nodes: preserve workflow but require external connector config.
                 return ['items' => $items, '__warning__' => "Connector node '$name' ($type) not executed; configure connector."];
             default:
@@ -144,13 +150,10 @@ class Runner
 
     private function evalExpression(string $expr, array $item, string $currentNodeName)
     {
-        $code = "return (" . $expr . ");";
-        $res = $this->runJs($code, [$item], $currentNodeName);
-        $items = $res['items'] ?? [];
-        if (isset($items[0]['json']['value'])) return $items[0]['json']['value'];
-        $json = $items[0]['json'] ?? null;
-        if (is_array($json) && array_keys($json) === ['value']) return $json['value'];
-        return $json;
+        // Wrapped so lists and objects come back whole instead of as n8n items.
+        $code = "return [{ json: { value: (" . $expr . ") } }];";
+        $res = $this->runJs($code, $this->expressionItems ?? [$item], $currentNodeName);
+        return $res['items'][0]['json']['value'] ?? null;
     }
 
     private function runCodeNode(string $code, array $items, string $nodeName): array
@@ -173,7 +176,10 @@ class Runner
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
         $descriptorspec = [0 => ['pipe','r'], 1 => ['pipe','w'], 2 => ['pipe','w']];
-        $proc = proc_open([$nodeBin, $runner], $descriptorspec, $pipes, dirname($this->wf->file));
+        $proc = proc_open([$nodeBin, $runner], $descriptorspec, $pipes, dirname($this->wf->file),
+            // Workflow code derives day boundaries from the process timezone.
+            // UTC gives whole calendar days whatever the host is set to.
+            ['TZ' => 'UTC'] + getenv());
         if (!is_resource($proc)) throw new \RuntimeException('Failed to start node for code execution');
         fwrite($pipes[0], $payload);
         fclose($pipes[0]);
@@ -190,8 +196,10 @@ class Runner
         return $decoded;
     }
 
-    private function runMySqlNode(array $params, array $items, string $nodeName): array
+    private function runMySqlNode(array $params, array $items, string $nodeName, string $credential = ''): array
     {
+        $cfg = require __DIR__ . '/../config.php';
+        $database = $cfg['credential_databases'][$credential] ?? null;
         $operation = $params['operation'] ?? 'executeQuery';
         $items = $items ?: [['json' => new \stdClass()]];
         $allRows = [];
@@ -204,7 +212,7 @@ class Runner
             // preceded by -- comments or WITH clauses) and ['affected' => n] for
             // statements without a result set. n8n's MySQL node emits one item
             // per row, so never pack a whole result set into a single item.
-            $res = DB::query($query);
+            $res = DB::query($query, [], $database);
             if (is_array($res) && isset($res['affected'])) {
                 $allRows[] = ['json' => $res];
             } else {
@@ -270,6 +278,7 @@ class Runner
     {
         $respondWith = $params['respondWith'] ?? 'firstIncomingItem';
         $body = null;
+        $this->expressionItems = $items ?: null;
         if ($respondWith === 'allIncomingItems') {
             $body = array_map(fn($i) => $i['json'] ?? $i, $items);
         } elseif ($respondWith === 'json') {
@@ -279,6 +288,7 @@ class Runner
         } else {
             $body = $items[0]['json'] ?? [];
         }
+        $this->expressionItems = null;
         if (!is_array($body)) $body = ['data' => $body];
         return ['items' => $items, '__response__' => $body];
     }

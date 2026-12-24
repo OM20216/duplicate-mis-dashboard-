@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>in.openmind.mis.web</string>
+	<key>UserName</key><string>@USER@</string>
+	<key>WorkingDirectory</key><string>@APP@</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@CADDY_BIN@</string>
+		<string>run</string>
+		<string>--config</string>
+		<string>@RUN@/Caddyfile</string>
+		<string>--adapter</string>
+		<string>caddyfile</string>
+	</array>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>XDG_DATA_HOME</key><string>@RUN@/caddy</string>
+		<key>XDG_CONFIG_HOME</key><string>@RUN@/caddy-config</string>
+	</dict>
+	<key>StandardOutPath</key><string>@RUN@/web.log</string>
+	<key>StandardErrorPath</key><string>@RUN@/web.log</string>
+</dict>
+</plist>

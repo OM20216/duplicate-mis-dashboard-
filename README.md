@@ -185,7 +185,13 @@ Files using this config:
 - **Still no local DB source (local handler returns `[]`; upstream proxy serves live data where available):** `tracker-hst-summary` and `tracker-hst-allocation-report` (ResMed HST sheets - no HST table in any DB; only unstructured HST mentions in `call_disposition.note`). `tracker-nps-feedback`, `tracker-complaints`, `tracker-order-tracking`, `tracker-voc-rca` are not referenced by current frontend JS and have no matching dashboard-shaped table mapping. These need workflow export + credentials/source table for full local independence.
 - **Endpoint status (verified):** 23 endpoints return real data (HTTP 200), 6 return empty `[]` (HTTP 200, missing source), 0 API 404/500. All 9 workflow JSONs load in React Flow. Dashboard/tracker/React Flow UI smoke-tested.
 - **Accuracy parity with live n8n (verified):** `/webhook/mis-dashboard` is served directly from local MySQL (`BuiltinEndpoints::COMBINED_COLUMNS` aligned to upstream n8n) and returns all 14,545 rows / 65 columns matching `https://automation.openmindhelpline.com/webhook/mis-dashboard` (sorted-row identical; 0 value mismatches; frontend `aggregateProcess`/`aggregateAgents` identical for all processes). Verified in browser on `admin.html`, `process.html?process=ResMed`, and `tracker-form.html`.
-- **Optional upstream proxy:** `workflow-engine/config.php` has `webhook_upstream` (override with env `WEBHOOK_UPSTREAM`, default `https://automation.openmindhelpline.com/webhook/`). Endpoints whose sources aren't staged locally (HST/SharePoint, PSRI attendance, CRM productivity/tracker insights) proxy to upstream n8n with local DB fallback, so the dashboard shows exact upstream numbers. Set `WEBHOOK_UPSTREAM=''` to run fully local/offline. `mis-dashboard`, `call-audit-export`, `tracker-last-submissions`, `resmed-flagged-tags`, and `unified-tracker-form` always use the local DB handler first. Empty 200 upstream responses are normalized to `[]`.
+- **Server-side sign-in:** `workflow-engine/src/Auth.php` verifies the Microsoft ID token (company tenant only) and issues a session cookie. Every `/webhook/*` and `/api/*` data route needs it. Who sees which process is set in `workflow-engine/access.php` (replaces `ACCESS_MAP` in `auth.js`). `php -S` on localhost still signs in as a local dev admin.
+- **24/7 hosting on a Mac:** see `deploy/mac/README.md`.
+- **Served by PHP, no n8n (2026-12-24):** every dashboard feed except the four below. The tracker insight feeds in `BuiltinEndpoints.php` were rebuilt from the database and match live n8n row for row (Aug, Sep, Nov, Dec 2026). Known difference: 12 `nihon-productivity` rows from late Sep 2026 (`caseLoggedEmail`).
+- **Still proxied to n8n:** `tracker-hst-summary`, `tracker-hst-allocation-report`, `psri-attendance` (SharePoint) and `resmed-send-daily-report` (Gmail). `config.php` ignores a blank `webhook_upstream`, so the proxy stays on until these have their logins.
+- **Nihon CRM job is blocked on purpose:** its `Sent yesterday5` node reads an Outlook mailbox that is not connected. Running without it would overwrite `email_tags` with zeros.
+- **Upstream proxy (still in use):** `workflow-engine/config.php` still supports `webhook_upstream` (env `WEBHOOK_UPSTREAM`, default upstream URL) for deployments that haven't imported the HST snapshots. `mis-dashboard`, `call-audit-export`, `tracker-last-submissions`, `resmed-flagged-tags`, and `unified-tracker-form` always use the local DB handler first. Empty 200 upstream responses are normalized to `[]`.
+- **Auto-scheduling (active on this PC):** Windows Task Scheduler task `MIS Workflow Scheduler` runs `php workflow-engine/tools/run-schedule.php` every minute, calling `POST /api/run-schedule`. `Scheduler` evaluates due `scheduleTrigger` nodes once per day in `Asia/Kolkata` (`SCHEDULE_TIMEZONE` override), skips disabled triggers, and stores state in gitignored `workflow-engine/storage_schedule.json`; task run log in `workflow-engine/storage_schedule_task.log`.
 
 ## Work completed (summary)
 
@@ -219,9 +225,9 @@ Files using this config:
 
 ## What is still needed for full n8n replacement
 
-1. **Missing source/exports for 6 empty endpoints**
-   - `tracker-hst-summary`, `tracker-hst-allocation-report` — ResMed HST SharePoint/Excel source (no HST table in DB). Need workflow export + Graph/SharePoint OAuth, or a staged DB table.
-   - `tracker-nps-feedback`, `tracker-complaints`, `tracker-order-tracking`, `tracker-voc-rca` — not used by current frontend JS; no dashboard-shaped DB mapping. Add only if needed (requires export/expected payload).
+1. **HST source freshness & 4 unused endpoints**
+   - `tracker-hst-summary`, `tracker-hst-allocation-report` — now served offline from staged snapshot tables; run `php workflow-engine/tools/import-hst-snapshots.php --refresh` periodically (or wire Graph/SharePoint OAuth + workflow export) to refresh with newer Excel/SharePoint data.
+   - `tracker-nps-feedback`, `tracker-complaints`, `tracker-order-tracking`, `tracker-voc-rca` — unused by current frontend JS; upstream n8n returns 404 too. Add only if needed (requires export/expected payload).
 
 2. **Wire credentials not stored in n8n JSON exports**
    - Microsoft Graph / SharePoint / Excel OAuth for `httpRequest` nodes (e.g. original PSRI attendance SharePoint fetch).
@@ -235,15 +241,12 @@ Files using this config:
 4. **Azure AD redirect URI**
    - Add the exact deployed dashboard URL(s) as SPA redirect URIs for app `b8cda595-fd20-4d3c-a0e4-9cdf62af2028` (MSAL uses current page URL).
 
-5. **Scheduling**
-   - Run `POST /api/run-schedule` every minute via cron/Windows Task Scheduler.
-
-6. **Git**
-   - Review and commit/push the current uncommitted changes.
+5. **Scheduling (done on this PC)**
+   - Windows Task Scheduler task `MIS Workflow Scheduler` calls `POST /api/run-schedule` every minute. On a different host, schedule `php workflow-engine/tools/run-schedule.php` (or POST `/api/run-schedule`) every minute.
 
 ## Notes / current limitations
 
-- Workflow JSON files were **not modified**.
+- Workflow JSON files are the n8n exports, except: both `combined_summary_*` files were updated on 2026-12-24 to the rules live in n8n (the exports were outdated), and the date reference in `resmed_tag_correction_notification_email.json` was fixed.
 - Windows PHP 8.3 (winget) installed on this PC but could not start (UCRT/runtime issue); PHP worked in WSL.
 - `psri-attendance` webhook execution was tested on the local PHP engine and failed at the Microsoft Graph/SharePoint step because OAuth credentials are not wired (expected until credentials are configured).
 - n8n credentials (OAuth/Gmail/Outlook) are not exported in workflow JSON; they must be configured in the PHP environment/engine.

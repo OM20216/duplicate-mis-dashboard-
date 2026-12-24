@@ -1,0 +1,31 @@
+{
+	# Certificates come from Caddy's own authority; install.sh trusts it on this Mac.
+	skip_install_trust
+	admin off
+}
+
+(app) {
+	root * "@APP@/workflow-engine/public"
+	# index.php serves every page and only the files it is meant to.
+	rewrite * /index.php
+	php_fastcgi 127.0.0.1:9074 {
+		read_timeout 900s
+	}
+}
+
+https://@HOST@ {
+	tls internal
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy same-origin
+	}
+	import app
+}
+
+# This Mac only: health check and scheduler.
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	import app
+}

@@ -3,24 +3,30 @@ namespace WF;
 
 class DB
 {
-    private static ?\PDO $pdo = null;
+    /** @var array<string,\PDO> one connection per database */
+    private static array $pdos = [];
 
-    public static function pdo(): \PDO
+    public static function pdo(?string $database = null): \PDO
     {
-        if (self::$pdo) return self::$pdo;
+        $key = $database ?? '';
+        if (isset(self::$pdos[$key])) return self::$pdos[$key];
         $cfg = require __DIR__ . '/../config.php';
         $m = $cfg['mysql'];
-        $dsn = "mysql:host={$m['host']};port={$m['port']};dbname={$m['database']};charset={$m['charset']}";
-        self::$pdo = new \PDO($dsn, $m['username'], $m['password'], [
+        // Without this a dropped connection hangs the request, and the scheduler, for good.
+        ini_set('mysqlnd.net_read_timeout', '120');
+        $dbName = $database ?? $m['database'];
+        $dsn = "mysql:host={$m['host']};port={$m['port']};dbname={$dbName};charset={$m['charset']}";
+        return self::$pdos[$key] = new \PDO($dsn, $m['username'], $m['password'], [
+            \PDO::ATTR_TIMEOUT => 10, // connect
+            \PDO::MYSQL_ATTR_COMPRESS => true, // remote server: large result sets load several times faster
             \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
             \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
         ]);
-        return self::$pdo;
     }
 
-    public static function query(string $sql, array $params = []): array
+    public static function query(string $sql, array $params = [], ?string $database = null): array
     {
-        $stmt = self::pdo()->prepare($sql);
+        $stmt = self::pdo($database)->prepare($sql);
         $stmt->execute($params);
         // For SELECT return rows; for INSERT/UPDATE return affected rows meta.
         if ($stmt->columnCount() > 0) {

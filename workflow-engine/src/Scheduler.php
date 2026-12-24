@@ -3,10 +3,13 @@ namespace WF;
 
 class Scheduler
 {
+    private const MAX_ATTEMPTS = 3;
+    private const RETRY_AFTER_SEC = 600;
+
     // Simple file-based "run once per day at HH:MM" scheduler.
     public static function dueWorkflows(string $workflowsDir, string $stateFile): array
     {
-        $state = file_exists($stateFile) ? (json_decode(file_get_contents($stateFile), true) ?: []) : [];
+        $state = self::readState($stateFile);
         $cfg = require dirname(__DIR__) . '/config.php';
         $tzName = $cfg['schedule_timezone'] ?? 'Asia/Kolkata';
         try { $tz = new \DateTimeZone($tzName); } catch (\Exception $e) { $tz = new \DateTimeZone('UTC'); }
@@ -25,20 +28,44 @@ class Scheduler
                     if ($hour === null) continue; // cron-style not handled in this minimal runner
                     $key = $meta['file'] . '|' . ($n['name'] ?? 'schedule') . '|' . $today . '|' . $hour . ':' . $minute;
                     $target = $now->setTime($hour, $minute, 0);
+                    // Failed jobs wait before retrying and stop after MAX_ATTEMPTS.
+                    $fail = $state['failed|' . $key] ?? null;
+                    if ($fail && ($fail['attempts'] >= self::MAX_ATTEMPTS
+                        || time() - $fail['at'] < self::RETRY_AFTER_SEC)) continue;
                     if ($now >= $target && empty($state[$key])) {
                         $due[] = ['file' => $meta['file'], 'name' => $meta['name'], 'trigger' => $n['name'], 'key' => $key];
                     }
                 }
             }
         }
-        return ['due' => $due, 'state' => $state, 'stateFile' => $stateFile];
+        return ['due' => $due, 'stateFile' => $stateFile];
     }
 
-    public static function markDone(string $stateFile, array $state, string $key): void
+    public static function markDone(string $stateFile, string $key): void
     {
+        $state = self::readState($stateFile);
+        unset($state['failed|' . $key]);
         $state[$key] = date('c');
+        self::writeState($stateFile, $state);
+    }
+
+    public static function markFailed(string $stateFile, string $key, string $error): void
+    {
+        $state = self::readState($stateFile);
+        $attempts = ($state['failed|' . $key]['attempts'] ?? 0) + 1;
+        $state['failed|' . $key] = ['attempts' => $attempts, 'at' => time(), 'error' => substr($error, 0, 500)];
+        self::writeState($stateFile, $state);
+    }
+
+    private static function readState(string $stateFile): array
+    {
+        return file_exists($stateFile) ? (json_decode(file_get_contents($stateFile), true) ?: []) : [];
+    }
+
+    private static function writeState(string $stateFile, array $state): void
+    {
         // keep state small
         if (count($state) > 500) $state = array_slice($state, -200, null, true);
-        file_put_contents($stateFile, json_encode($state, JSON_PRETTY_PRINT));
+        file_put_contents($stateFile, json_encode($state, JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE));
     }
 }

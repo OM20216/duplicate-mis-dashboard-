@@ -15,11 +15,16 @@ require __DIR__ . '/../src/Workflow.php';
 require __DIR__ . '/../src/Runner.php';
 require __DIR__ . '/../src/Scheduler.php';
 require __DIR__ . '/../src/BuiltinEndpoints.php';
+require __DIR__ . '/../src/Auth.php';
 
 use WF\Workflow;
 use WF\Runner;
 use WF\Scheduler;
 use WF\BuiltinEndpoints;
+use WF\Auth;
+
+// mis-dashboard returns every row since launch and outgrows PHP's 128M default.
+ini_set('memory_limit', '512M');
 
 $cfg = require __DIR__ . '/../config.php';
 $workflowsDir = $cfg['workflows_dir'];
@@ -28,9 +33,7 @@ $projectRoot = realpath(__DIR__ . '/..' . '/..');
 function json_out($data, int $status = 200): void {
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
-    header('Access-Control-Allow-Origin: *');
-    header('Access-Control-Allow-Headers: Content-Type');
-    header('Access-Control-Allow-Methods: GET,POST,OPTIONS');
+    header('Cache-Control: no-store');
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }
@@ -71,7 +74,7 @@ function proxy_webhook(string $path, string $method, array $cfg, string $qs): bo
     if ($resp === '' && $status >= 200 && $status < 300) $resp = '[]';
     http_response_code($status);
     header('Content-Type: ' . ($ctype !== '' ? $ctype : 'application/json; charset=utf-8'));
-    header('Access-Control-Allow-Origin: *');
+    header('Cache-Control: no-store');
     echo $resp;
     return true;
 }
@@ -128,6 +131,33 @@ if ($uri === '/app.html' && $method === 'GET') {
     exit;
 }
 
+// API: session (sign in / who am I / sign out)
+if ($uri === '/api/session') {
+    if ($method === 'DELETE') { Auth::signOut(); json_out(['ok' => true]); }
+    try {
+        $user = $method === 'POST'
+            ? Auth::signIn(json_decode(file_get_contents('php://input'), true) ?: [], $cfg)
+            : Auth::user();
+    } catch (RuntimeException $e) {
+        json_out(['message' => $e->getMessage()], 401);
+    }
+    if (!$user) json_out(['message' => 'Not signed in'], 401);
+    json_out(['user' => ['name' => $user['name'], 'email' => $user['email']], 'access' => $user['access']]);
+}
+
+// Everything below that returns data or starts a job needs a signed-in user.
+$user = null;
+if ($uri === '/api/run-schedule') {
+    if (!Auth::isScheduler()) json_out(['error' => 'Forbidden'], 403);
+} elseif (strpos($uri, '/webhook/') === 0 || in_array($uri, ['/api/workflows', '/api/workflow', '/api/run'], true)) {
+    $user = Auth::user();
+    if (!$user) json_out(['error' => 'Not signed in', 'message' => 'Please sign in again'], 401);
+    $allowed = strpos($uri, '/webhook/') === 0
+        ? Auth::mayUseWebhook($user, substr($uri, strlen('/webhook/')), (string) ($_GET['process'] ?? ''))
+        : Auth::isAdmin($user);
+    if (!$allowed) json_out(['error' => 'Forbidden', 'message' => 'Your account does not have access to this'], 403);
+}
+
 // API: list workflows
 if ($uri === '/api/workflows' && $method === 'GET') {
     json_out(['workflows' => Workflow::listWorkflows($workflowsDir)]);
@@ -168,38 +198,61 @@ if ($uri === '/api/run' && $method === 'POST') {
 // API: run due schedules
 if ($uri === '/api/run-schedule' && $method === 'POST') {
     $stateFile = __DIR__ . '/../storage_schedule.json';
+    // A run can outlast the one-minute trigger; never let two overlap.
+    set_time_limit(0);
+    ignore_user_abort(true);
+    $lock = fopen($stateFile . '.lock', 'c');
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) json_out(['ok' => true, 'ran' => [], 'busy' => true]);
     $pack = Scheduler::dueWorkflows($workflowsDir, $stateFile);
     $ran = [];
+    $failed = [];
     foreach ($pack['due'] as $job) {
-        $wf = Workflow::loadFromFile($workflowsDir . DIRECTORY_SEPARATOR . $job['file']);
-        $runner = new Runner($wf);
-        $runner->runFromNode($job['trigger'], [['json' => ['scheduled' => true, 'at' => date('c')]]]);
-        Scheduler::markDone($pack['stateFile'], $pack['state'], $job['key']);
-        $ran[] = $job;
+        try {
+            $wf = Workflow::loadFromFile($workflowsDir . DIRECTORY_SEPARATOR . $job['file']);
+            $runner = new Runner($wf);
+            $runner->runFromNode($job['trigger'], [['json' => ['scheduled' => true, 'at' => date('c')]]]);
+            Scheduler::markDone($pack['stateFile'], $job['key']);
+            $ran[] = $job;
+        } catch (Throwable $e) {
+            // One broken workflow must not block the others.
+            Scheduler::markFailed($pack['stateFile'], $job['key'], $e->getMessage());
+            $failed[] = $job + ['error' => $e->getMessage()];
+        }
     }
-    json_out(['ok' => true, 'ran' => $ran, 'checkedAt' => date('c')]);
+    json_out(['ok' => !$failed, 'ran' => $ran, 'failed' => $failed, 'checkedAt' => date('c')]);
 }
 
 // Webhook dispatch: /webhook/<path>  (matches n8n webhook base used by the dashboard)
 if (preg_match('#^/webhook/(.+)$#', $uri, $m)) {
     $hookPath = $m[1];
+    // Entries are recorded under the signed-in name, not whatever was posted.
+    if ($hookPath === 'tracker-last-submissions') $_GET['auditedBy'] = $user['name'];
     // Endpoints whose local DB-backed output has been verified against the
     // upstream n8n webhook (or which only work locally). Serve these first so
     // the main dashboard does not depend on the upstream server.
     $localFirst = [
         'mis-dashboard', 'call-audit-export', 'tracker-last-submissions',
         'resmed-flagged-tags', 'unified-tracker-form',
+        'tracker-training', 'tracker-quality', 'tracker-downtime', 'tracker-ob-activity',
+        'tracker-hourly', 'tracker-fresh-calls', 'tracker-stg-tagging',
+        'tracker-psri-appointments', 'tracker-psri-ob-detail',
+        'tracker-email-productivity', 'tracker-appreciation-escalation', 'tracker-conversion',
+        'vmm-productivity', 'infres-productivity', 'nihon-productivity',
     ];
     if (in_array($hookPath, $localFirst, true) && BuiltinEndpoints::has($hookPath)) {
         try {
             $body = json_decode(file_get_contents('php://input'), true);
-            json_out(BuiltinEndpoints::handle($hookPath, $method, $_GET, is_array($body) ? $body : []));
+            $body = is_array($body) ? $body : [];
+            if ($hookPath === 'unified-tracker-form') $body['auditedBy'] = $user['name'];
+            json_out(BuiltinEndpoints::handle($hookPath, $method, $_GET, $body));
+        } catch (InvalidArgumentException $e) {
+            json_out(['ok' => false, 'message' => $e->getMessage()], 400);
         } catch (Throwable $e) {
-            json_out(['error' => $e->getMessage(), 'endpoint' => $hookPath], 500);
+            json_out(['error' => $e->getMessage(), 'message' => 'Could not save or load data', 'endpoint' => $hookPath], 500);
         }
     }
-    // All other endpoints: proxy to upstream n8n to preserve exact numbers
-    // (HST summary, PSRI attendance, tracker insights, CRM productivity).
+    // Still on n8n: feeds that need a Microsoft/Gmail login the engine does not
+    // have yet (HST sheets, PSRI attendance, sending the ResMed report).
     $qs = $_SERVER['QUERY_STRING'] ?? '';
     if (proxy_webhook($hookPath, $method, $cfg, $qs)) exit;
     // Fallback when upstream is unavailable: use the local DB-backed handler.
@@ -238,7 +291,7 @@ if (preg_match('#^/webhook/(.+)$#', $uri, $m)) {
 
 // Health
 if ($uri === '/api/health') {
-    json_out(['ok' => true, 'engine' => 'php-reactflow-workflow-engine', 'workflowsDir' => $workflowsDir]);
+    json_out(['ok' => true, 'engine' => 'php-reactflow-workflow-engine']);
 }
 
 // Static dashboard UI/assets (so same origin serves UI + /webhook/*)

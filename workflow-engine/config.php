@@ -13,6 +13,18 @@ $cfg = [
         'password' => getenv('DB_PASS') ?: '',
         'charset' => 'utf8mb4',
     ],
+    // Microsoft sign-in: only accounts from this company tenant are accepted.
+    'auth' => [
+        'client_id' => 'b8cda595-fd20-4d3c-a0e4-9cdf62af2028',
+        'tenant_id' => '6fb82fad-19c7-41e5-b5e1-e7e1b02b0323',
+    ],
+    // n8n credential name => database on the same MySQL server. Workflow nodes
+    // using any other credential run against mysql.database above.
+    'credential_databases' => [
+        'Nihon' => 'nihondb',
+        'MySQL - Nihon' => 'nihondb',
+        'Nihon newcrm' => 'nkcrmdb',
+    ],
     // Directory containing n8n-exported workflow JSON files (unchanged).
     'workflows_dir' => realpath(__DIR__ . '/..'),
     // Node binary used to execute n8n "Code" (JavaScript) nodes.

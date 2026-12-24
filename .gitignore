@@ -1,7 +1,13 @@
 ﻿# Local secrets / runtime files
 workflow-engine/config.local.php
+workflow-engine/storage/
 workflow-engine/storage_schedule.json
+workflow-engine/storage_schedule.json.lock
+workflow-engine/storage_schedule_task.log
 
 # OS/editor noise
 .DS_Store
 Thumbs.db
+
+# HST data exports (agent names)
+workflow-engine/snapshots/

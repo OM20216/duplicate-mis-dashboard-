@@ -116,18 +116,13 @@ class BuiltinEndpoints
                 return self::lastSubmissions((string) ($get['auditedBy'] ?? ''));
 
             case 'unified-tracker-form':
-                return self::submitTrackerForm($body ?: $get, $method);
+                return self::submitTrackerForm($body, $method);
 
             case 'tracker-ondc-agent-names':
                 return DB::query('SELECT sparktg_agent_name, salesforce_agent_name FROM ondc_agent_name_mapping ORDER BY sparktg_agent_name');
 
             case 'resmed-flagged-tags':
-                return DB::query(
-                    "SELECT c.* FROM call_tag_corrections c
-                     LEFT JOIN dim_process d ON d.service_id = c.service_id
-                     WHERE d.process_name = 'ResMed' OR c.service_id IS NULL
-                     ORDER BY c.submitted_at DESC LIMIT 500"
-                );
+                return self::resmedFlaggedTags($from, $to);
 
             case 'tracker-training':
                 return self::trackerTraining($p, $from, $to);
@@ -174,11 +169,36 @@ class BuiltinEndpoints
             case 'psri-attendance':
                 return self::psriAttendance($from, $to);
 
-            /* No local source table for these Excel/SharePoint/external-CRM feeds.
-               Return an empty list instead of 404 so the UI degrades cleanly
-               until their JSON workflow exports + credentials are provided. */
+            /* HST SharePoint/Excel feeds staged as local snapshots by
+               workflow-engine/tools/import-hst-snapshots.php. Upstream n8n
+               ignores from/to/process for both endpoints and returns all rows;
+               the dashboard filters by agent/date client-side, so returning
+               the full snapshot preserves exact upstream numbers offline. */
+            case 'tracker-hst-summary':
+                return self::hstSnapshot(
+                    'hst_summary_snapshot',
+                    '`date`, agent, leadSource, `status`, rawHstStatus, conversionIssue'
+                );
+
+            case 'tracker-hst-allocation-report':
+                return self::hstSnapshot(
+                    'hst_allocation_report_snapshot',
+                    '`date`, month, agent, `status`'
+                );
+
+            /* Unused endpoints (no upstream n8n webhook / no local source). */
             default:
                 return [];
+        }
+    }
+
+    private static function hstSnapshot(string $table, string $columns): array
+    {
+        try {
+            return DB::query("SELECT $columns FROM `$table` ORDER BY id");
+        } catch (\Throwable $e) {
+            // Snapshot table not imported yet -- degrade cleanly to empty list.
+            return [];
         }
     }
 
@@ -255,8 +275,13 @@ class BuiltinEndpoints
         if ($agent && $agent !== 'All') { $q2 .= ' AND a.agent_name = ?'; $p2[] = $agent; }
         $q2 .= ' ORDER BY a.submitted_at DESC LIMIT 2000';
 
+        // The export builds one column per score, so it needs an object, not JSON text.
+        $audits = DB::query($q1, $p1);
+        foreach ($audits as &$row) $row['scores'] = json_decode((string) ($row['scores'] ?? ''), true) ?: new \stdClass();
+        unset($row);
+
         return [
-            'qualityAudits' => DB::query($q1, $p1),
+            'qualityAudits' => $audits,
             'appreciationEscalation' => DB::query($q2, $p2),
         ];
     }
@@ -283,63 +308,171 @@ class BuiltinEndpoints
         return $out;
     }
 
+    /* ResMed calls whose note category contradicts the call direction and that
+       nobody has corrected yet (same rule as
+       resmed_tag_correction_notification_email.json). */
+    private static function resmedFlaggedTags(?string $from, ?string $to): array
+    {
+        $params = [];
+        $sql = "SELECT cd.txn_id, cd.call_date, cd.start_time, cd.call_type, cd.received_by,
+                       SUBSTRING_INDEX(cd.note, ',', 1) AS category, cd.recording_url
+                FROM call_disposition cd
+                LEFT JOIN call_tag_corrections ctc ON ctc.txn_id = cd.txn_id
+                WHERE cd.service_id = 1702 AND ctc.txn_id IS NULL
+                  AND ((cd.call_type = 'OUTBOUND' AND SUBSTRING_INDEX(cd.note, ',', 1) IN
+                        ('Sales Lead','Service Query','Rewards & Registration','Non Customer Query','Other Inbound','Handled by Sales Team'))
+                    OR (cd.call_type = 'INBOUND' AND cd.note LIKE 'OB -%'))";
+        $sql .= self::dateFilterSql('cd.call_date', $from, $to, $params);
+        return DB::query($sql . ' ORDER BY cd.call_date DESC, cd.start_time DESC', $params);
+    }
+
+    /* Saves one tracker-form.html submission. Throws InvalidArgumentException
+       (HTTP 400) on bad input so the form shows an error, not a false success. */
     private static function submitTrackerForm(array $b, string $method): array
     {
-        if ($method !== 'POST') return ['ok' => false, 'error' => 'POST required'];
-        $type = (string) ($b['tracker_type'] ?? $b['type'] ?? '');
-        $sid = (int) ($b['service_id'] ?? 0);
-        $agent = (string) ($b['agent_name'] ?? '');
-        $auditedBy = (string) ($b['audited_by'] ?? '');
-        $reportDate = (string) ($b['report_date'] ?? date('Y-m-d'));
-        if ($sid <= 0 || $agent === '') return ['ok' => false, 'error' => 'service_id and agent_name are required'];
+        if ($method !== 'POST') throw new \InvalidArgumentException('POST required');
+        $str = static function (string $key) use ($b): ?string {
+            $v = $b[$key] ?? null;
+            return is_scalar($v) && trim((string) $v) !== '' ? trim((string) $v) : null;
+        };
+        $need = static function (string $key, string $label) use ($str): string {
+            return $str($key) ?? throw new \InvalidArgumentException("$label is required");
+        };
+
+        $type = $need('trackerType', 'Tracker Type');
+        $process = $need('processName', 'Process Name');
+        $sid = array_search($process, self::processNameMap(), true);
+        if ($sid === false) throw new \InvalidArgumentException("Unknown process: $process");
+        $auditedBy = $need('auditedBy', 'Signed-in user');
+
+        if ($type === 'Agent Name Mapping') {
+            self::saveOndcMappings(is_array($b['mappings'] ?? null) ? $b['mappings'] : [], $auditedBy);
+            return ['ok' => true, 'tracker_type' => $type];
+        }
+        if ($type === 'Call Tag Correction') {
+            DB::query(
+                'INSERT INTO call_tag_corrections (submitted_at, service_id, txn_id, call_date, call_type, original_category, corrected_category, corrected_by, remarks)
+                 VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE submitted_at = NOW(), corrected_category = VALUES(corrected_category),
+                   corrected_by = VALUES(corrected_by), remarks = VALUES(remarks)',
+                [$sid, $need('txnId', 'Call'), $str('callDate'), $str('callType'), $str('originalCategory'),
+                 $need('correctedCategory', 'Corrected Category'), $auditedBy, $str('remarks')]
+            );
+            return ['ok' => true, 'tracker_type' => $type];
+        }
+
+        $agent = $need('agentName', 'Agent Name');
+        $date = $need('date', 'Date');
+        if (!self::dateParam(['d' => $date], 'd')) throw new \InvalidArgumentException('Date must be YYYY-MM-DD');
 
         switch ($type) {
             case 'Downtime':
+                $start = $need('startTime', 'Start Time');
+                $end = $need('endTime', 'End Time');
+                DB::query(
+                    'INSERT INTO activity_tracker (submitted_at, service_id, type, report_date, agent_name, start_time, end_time, downtime_duration_sec, reason_category, reason_detail, audited_by)
+                     VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [$sid, $type, $date, $agent, $start, $end, self::durationSec($start, $end), $str('reasonCategory'), $str('reasonDetail'), $auditedBy]
+                );
+                break;
             case 'Appreciation':
             case 'Escalation':
                 DB::query(
-                    'INSERT INTO activity_tracker (submitted_at, service_id, type, report_date, agent_name, reason_detail, audited_by, remarks, count)
-                     VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [$sid, $type, $reportDate, $agent, $b['detail'] ?? $b['reason_detail'] ?? null, $auditedBy, $b['remarks'] ?? null, (int) ($b['count'] ?? 1)]
+                    'INSERT INTO activity_tracker (submitted_at, service_id, type, report_date, agent_name, contact_number, recording_url, transaction_id, received_via, audited_by, appreciation_received_from, escalation_received_from, remarks, count, subject)
+                     VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [$sid, $type, $date, $agent, $str('contactNumber'), $str('recordingUrl'), $str('transactionId'), $str('receivedVia'), $auditedBy,
+                     $str('appreciationReceivedFrom'), $str('escalationReceivedFrom'), $str('remarks'), max(1, (int) $str('count')), $str('subject')]
                 );
                 break;
             case 'Quality':
+                $scores = is_array($b['scores'] ?? null) ? $b['scores'] : [];
+                $fatal = strcasecmp((string) $str('fatalError'), 'Yes') === 0;
+                [$overall, $percentage] = self::qualityScore($scores, $str('hangupBy'), $fatal);
                 DB::query(
-                    'INSERT INTO quality_audit (submitted_at, service_id, agent_name, date_of_call, date_of_audit, audited_by, type_of_call, remarks, scores)
-                     VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [$sid, $agent, $reportDate, date('Y-m-d'), $auditedBy, $b['type_of_call'] ?? null, $b['remarks'] ?? null, json_encode($b['scores'] ?? new \stdClass())]
+                    'INSERT INTO quality_audit (submitted_at, service_id, agent_name, date_of_call, date_of_audit, audited_by, recording_url, type_of_call, call_regarding, hangup_by, fatal_error, overall_score, percentage, areas_of_improvement, training_requirement, remarks, scores, transaction_id, mail_received_from, complaint_number)
+                     VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [$sid, $agent, $date, $need('dateOfAudit', 'Date of Audit'), $auditedBy, $str('recordingUrl'), $str('typeOfCall'), $str('callRegarding'),
+                     $str('hangupBy'), $fatal ? 'Yes' : 'No', $overall, $percentage, $str('areasOfImprovement'), $str('trainingRequirement'), $str('remarks'),
+                     json_encode($scores ?: new \stdClass(), JSON_UNESCAPED_UNICODE), $str('transactionId'), $str('mailReceivedFrom'), $str('complaintNumber')]
                 );
                 break;
             case 'Training':
+                $start = $need('startTime', 'Start Time');
+                $end = $need('endTime', 'End Time');
                 DB::query(
-                    'INSERT INTO training_tracker (submitted_at, service_id, training_date, agent_name, type_of_training, trainer_name, reason_for_training, remarks, audited_by)
-                     VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [$sid, $reportDate, $agent, $b['type_of_training'] ?? null, $b['trainer_name'] ?? null, $b['reason_for_training'] ?? null, $b['remarks'] ?? null, $auditedBy]
+                    'INSERT INTO training_tracker (submitted_at, service_id, training_date, agent_name, type_of_training, start_time, end_time, duration_sec, description, audited_by)
+                     VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [$sid, $date, $agent, $str('typeOfTraining'), $start, $end, self::durationSec($start, $end), $str('description'), $auditedBy]
                 );
                 break;
             case 'Conversion':
                 DB::query(
-                    'INSERT INTO resmed_conversion (submitted_at, service_id, payment_date, closure_type, agent_name, audited_by)
-                     VALUES (NOW(), ?, ?, ?, ?, ?)',
-                    [$sid, $reportDate, $b['closure_type'] ?? null, $agent, $auditedBy]
+                    'INSERT INTO resmed_conversion (submitted_at, service_id, payment_date, closure_type, mobile_no, email, agent_name, audited_by)
+                     VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?)',
+                    [$sid, $date, $need('closureType', 'Closure Type'), $str('conversionMobile'), $str('conversionEmail'), $agent, $auditedBy]
+                );
+                break;
+            case 'Email Productivity':
+                DB::query(
+                    'INSERT INTO email_tagged_daily (service_id, report_date, agent_name, email_count) VALUES (?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE email_count = VALUES(email_count)',
+                    [$sid, $date, $agent, (int) $need('emailCount', 'Emails Sent')]
                 );
                 break;
             default:
-                return ['ok' => false, 'error' => 'Unknown tracker_type: ' . $type];
+                throw new \InvalidArgumentException('Unknown Tracker Type: ' . $type);
         }
         return ['ok' => true, 'tracker_type' => $type];
     }
 
-    private static function metricRow(string $type, string $process, string $agent, $value, $cnt = 0, $score = 0, $category = ''): array
+    private static function saveOndcMappings(array $mappings, string $submittedBy): void
+    {
+        if (!$mappings) throw new \InvalidArgumentException('No agent name changes to save');
+        foreach ($mappings as $m) {
+            $from = trim((string) ($m['sparktgAgentName'] ?? ''));
+            $to = trim((string) ($m['salesforceAgentName'] ?? ''));
+            if ($from === '' || $to === '') throw new \InvalidArgumentException('Both agent names are required');
+            if (DB::query('SELECT id FROM ondc_agent_name_mapping WHERE sparktg_agent_name = ? LIMIT 1', [$from])) {
+                DB::query('UPDATE ondc_agent_name_mapping SET salesforce_agent_name = ?, submitted_by = ? WHERE sparktg_agent_name = ?', [$to, $submittedBy, $from]);
+            } else {
+                DB::query('INSERT INTO ondc_agent_name_mapping (sparktg_agent_name, salesforce_agent_name, submitted_by) VALUES (?, ?, ?)', [$from, $to, $submittedBy]);
+            }
+        }
+    }
+
+    private static function durationSec(string $start, string $end): int
+    {
+        $sec = strtotime("1970-01-01 $end UTC") - strtotime("1970-01-01 $start UTC");
+        return $sec < 0 ? $sec + 86400 : $sec; // ran past midnight
+    }
+
+    /* Mirrors computeQualityScore() in tracker-form.html: numeric scores out of
+       10, plus 10 when the customer hung up and 0 when the agent did. */
+    private static function qualityScore(array $scores, ?string $hangupBy, bool $fatal): array
+    {
+        if ($fatal) return [0, 0];
+        unset($scores['First Response Time']); // free text, not a score
+        $values = array_map('floatval', array_filter($scores, 'is_numeric'));
+        if ($hangupBy !== null) $values[] = strcasecmp($hangupBy, 'Agent') === 0 ? 0 : 10;
+        if (!$values) return [null, null];
+        $sum = array_sum($values);
+        return [$sum, round($sum / (count($values) * 10), 4)];
+    }
+
+    /* ── Tracker insight feeds ──
+       Rebuilt from the data and checked row by row against the live n8n
+       webhooks (Sep, Nov and Dec 2026). */
+
+    private static function metricRow(string $type, ?string $process, ?string $agent, $value, $cnt = null, $score = null, $category = null): array
     {
         return [
             'metric_type' => $type,
             'process_name' => $process,
             'agent_name' => $agent,
+            'category' => $category,
+            'score' => $score,
             'value' => $value,
             'cnt' => $cnt,
-            'score' => $score,
-            'category' => $category,
         ];
     }
 
@@ -355,316 +488,270 @@ class BuiltinEndpoints
         return $map;
     }
 
-    private static function trackerTraining(string $p, ?string $from, ?string $to): array
+    private static function metricRows(string $type, string $sql, array $params): array
     {
-        $params = [];
-        $sql = 'SELECT t.*, d.process_name FROM training_tracker t LEFT JOIN dim_process d ON d.service_id = t.service_id WHERE 1=1';
-        $sql .= self::processFilterSql('t', $p, $params);
-        $sql .= self::dateFilterSql('t.training_date', $from, $to, $params);
-        $agg = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $k = ($r['process_name'] ?? '') . '|' . ($r['agent_name'] ?? '') . '|' . ($r['type_of_training'] ?? 'Unspecified');
-            $sec = (int) ($r['duration_sec'] ?? 0);
-            if (!$sec && $r['start_time'] && $r['end_time']) {
-                $sec = max(0, strtotime((string) $r['end_time']) - strtotime((string) $r['start_time']));
-            }
-            if (!isset($agg[$k])) $agg[$k] = ['p' => $r['process_name'] ?? '', 'a' => $r['agent_name'] ?? '', 'c' => $r['type_of_training'] ?? 'Unspecified', 'v' => 0, 'n' => 0];
-            $agg[$k]['v'] += $sec;
-            $agg[$k]['n']++;
-        }
         $out = [];
-        foreach ($agg as $x) $out[] = self::metricRow('training', $x['p'], $x['a'], $x['v'], $x['n'], 0, $x['c']);
+        foreach (DB::query($sql, $params) as $r) {
+            $out[] = self::metricRow($type, $r['process_name'], $r['agent_name'] ?? null, $r['value'], $r['cnt'] ?? null, $r['score'] ?? null, $r['category'] ?? null);
+        }
         return $out;
     }
 
+    /* SparkTG login status codes. Matched by code because names were cut to 20
+       characters until early Sep 2026 ("Audit / Quality Feed"). */
+    private const TRAINING_STATUS = [
+        5 => 'Training', 9 => 'ACW', 11 => 'Quality Feedback', 12 => 'TL Feedback', 16 => 'Process Training', 17 => 'Process Huddle', 18 => 'Discussion / Meeting / Guidance',
+        19 => 'Operational / CRM Work', 20 => 'Audit / Quality Feedback', 21 => 'HR / Admin', 22 => 'Office Activity',
+        23 => 'Soft Skill Session', 29 => 'Worked in other process',
+    ];
+    private const DOWNTIME_STATUS = [
+        24 => 'Application / Portal Issue', 25 => 'Calling / Telephony Issue', 26 => 'System / Network Connectivity Issue',
+        27 => 'Power / Electricity Issue', 28 => 'External / Other',
+    ];
+
+    /* Sums form entries plus login-status time per process, agent and category. */
+    private static function formAndStatusRows(string $type, string $formSql, string $dateCol, array $statuses, string $p, ?string $from, ?string $to, string $statusFilter = ''): array
+    {
+        $params = [];
+        $formSql .= self::processFilterSql('f', $p, $params) . self::dateFilterSql($dateCol, $from, $to, $params);
+        $rows = DB::query($formSql, $params);
+        $params = [];
+        $sql = 'SELECT d.process_name, e.agent_name, e.status_code, SUM(e.duration_sec) AS value, COUNT(*) AS cnt
+                FROM login_events e JOIN dim_process d ON d.service_id = e.service_id
+                WHERE e.status_code IN (' . implode(',', array_keys($statuses)) . ")
+                  AND e.status NOT LIKE 'Break %'" . $statusFilter;
+        $sql .= self::processFilterSql('e', $p, $params) . self::dateFilterSql('e.event_date', $from, $to, $params);
+        foreach (DB::query($sql . ' GROUP BY d.process_name, e.agent_name, e.status_code', $params) as $r) {
+            $rows[] = ['category' => $statuses[(int) $r['status_code']]] + $r;
+        }
+        $agg = [];
+        foreach ($rows as $r) {
+            $agent = trim((string) $r['agent_name']);
+            $k = $r['process_name'] . '|' . $agent . '|' . $r['category'];
+            $agg[$k] ??= self::metricRow($type, $r['process_name'], $agent, 0, 0, null, $r['category']);
+            $agg[$k]['value'] += (int) $r['value'];
+            $agg[$k]['cnt'] += (int) $r['cnt'];
+        }
+        return array_values($agg);
+    }
+
+    private static function trackerTraining(string $p, ?string $from, ?string $to): array
+    {
+        return self::formAndStatusRows('training',
+            'SELECT d.process_name, f.agent_name, f.type_of_training AS category, f.duration_sec AS value, 1 AS cnt
+             FROM training_tracker f JOIN dim_process d ON d.service_id = f.service_id WHERE 1=1',
+            'f.training_date', self::TRAINING_STATUS, $p, $from, $to,
+            // Until mid Aug 2026 the same sessions were also entered in the form.
+            " AND NOT EXISTS (SELECT 1 FROM training_tracker t WHERE t.service_id = e.service_id AND t.training_date = e.event_date
+                AND t.agent_name COLLATE utf8mb4_unicode_ci = e.agent_name COLLATE utf8mb4_unicode_ci AND t.duration_sec = e.duration_sec)");
+    }
+
+    /* score is a 0-1 fraction; audits count towards the day they were audited. */
     private static function trackerQuality(string $p, ?string $from, ?string $to): array
     {
         $params = [];
-        $sql = 'SELECT q.*, d.process_name FROM quality_audit q LEFT JOIN dim_process d ON d.service_id = q.service_id WHERE 1=1';
+        $category = "CASE WHEN q.type_of_call REGEXP '^(Inbound|Outbound|IB|OB)' THEN 'Call'
+                          WHEN q.type_of_call = 'Chat' THEN 'Chat'
+                          WHEN q.type_of_call IN ('Email','Closed','Logged','Reminder','Update') THEN 'Email'
+                          ELSE 'Other' END";
+        $sql = "SELECT d.process_name, TRIM(q.agent_name) AS agent_name, $category AS category,
+                       AVG(q.percentage) AS score, SUM(q.overall_score) AS value, COUNT(*) AS cnt
+                FROM quality_audit q JOIN dim_process d ON d.service_id = q.service_id WHERE 1=1";
         $sql .= self::processFilterSql('q', $p, $params);
-        $sql .= self::dateFilterSql('q.date_of_call', $from, $to, $params);
-        $agg = [];
-        $break = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $pn = $r['process_name'] ?? '';
-            $an = $r['agent_name'] ?? '';
-            $k = $pn . '|' . $an;
-            $pct = (float) ($r['percentage'] ?? 0);
-            if ($pct <= 1) $pct *= 100;
-            if (!isset($agg[$k])) $agg[$k] = ['p' => $pn, 'a' => $an, 'score' => 0, 'val' => 0, 'n' => 0];
-            $agg[$k]['score'] += $pct;
-            $agg[$k]['val'] += (float) ($r['overall_score'] ?? 0);
-            $agg[$k]['n']++;
-            $scores = json_decode((string) ($r['scores'] ?? ''), true);
-            if (is_array($scores)) {
-                foreach ($scores as $param => $val) {
-                    $bk = $k . '|' . $param;
-                    if (!isset($break[$bk])) $break[$bk] = ['p' => $pn, 'a' => $an, 'param' => $param, 'sum' => 0, 'n' => 0];
-                    $break[$bk]['sum'] += (float) $val;
-                    $break[$bk]['n']++;
-                }
-            }
-        }
-        $out = [];
-        foreach ($agg as $x) $out[] = self::metricRow('quality', $x['p'], $x['a'], round($x['val'] / $x['n'], 2), $x['n'], round($x['score'] / $x['n'], 2));
-        if ($p === 'Baxter') {
-            foreach ($break as $x) $out[] = self::metricRow('quality_breakdown', $x['p'], $x['a'], 0, $x['n'], round($x['sum'] / $x['n'], 2), $x['param']);
-        }
-        return $out;
+        $sql .= self::dateFilterSql('q.date_of_audit', $from, $to, $params);
+        return self::metricRows('quality', $sql . " GROUP BY d.process_name, TRIM(q.agent_name), $category", $params);
     }
 
     private static function trackerDowntime(string $p, ?string $from, ?string $to): array
     {
-        $params = [];
-        $sql = "SELECT a.*, d.process_name FROM activity_tracker a LEFT JOIN dim_process d ON d.service_id = a.service_id
-                WHERE a.type = 'Downtime'";
-        $sql .= self::processFilterSql('a', $p, $params);
-        $sql .= self::dateFilterSql('a.report_date', $from, $to, $params);
-        $agg = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $k = ($r['process_name'] ?? '') . '|' . ($r['agent_name'] ?? '') . '|' . ($r['reason_category'] ?? 'Unspecified');
-            if (!isset($agg[$k])) $agg[$k] = ['p' => $r['process_name'] ?? '', 'a' => $r['agent_name'] ?? '', 'c' => $r['reason_category'] ?? 'Unspecified', 'v' => 0, 'n' => 0];
-            $agg[$k]['v'] += (int) ($r['downtime_duration_sec'] ?? 0);
-            $agg[$k]['n']++;
-        }
-        $out = [];
-        foreach ($agg as $x) $out[] = self::metricRow('downtime', $x['p'], $x['a'], $x['v'], $x['n'], 0, $x['c']);
-        return $out;
+        return self::formAndStatusRows('downtime',
+            "SELECT d.process_name, f.agent_name, f.reason_category AS category, f.downtime_duration_sec AS value, 1 AS cnt
+             FROM activity_tracker f JOIN dim_process d ON d.service_id = f.service_id WHERE f.type = 'Downtime'",
+            'f.report_date', self::DOWNTIME_STATUS, $p, $from, $to);
     }
 
     private static function trackerConversion(string $p, ?string $from, ?string $to): array
     {
         $params = [];
-        $sql = 'SELECT c.*, d.process_name FROM resmed_conversion c LEFT JOIN dim_process d ON d.service_id = c.service_id WHERE 1=1';
+        $sql = 'SELECT d.process_name, c.agent_name, c.closure_type AS category, COUNT(*) AS value, COUNT(*) AS cnt
+                FROM resmed_conversion c JOIN dim_process d ON d.service_id = c.service_id WHERE 1=1';
         $sql .= self::processFilterSql('c', $p, $params);
         $sql .= self::dateFilterSql('c.payment_date', $from, $to, $params);
-        $agg = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $k = ($r['process_name'] ?? '') . '|' . ($r['agent_name'] ?? '') . '|' . ($r['closure_type'] ?? 'Unspecified');
-            if (!isset($agg[$k])) $agg[$k] = ['p' => $r['process_name'] ?? '', 'a' => $r['agent_name'] ?? '', 'c' => $r['closure_type'] ?? 'Unspecified', 'n' => 0];
-            $agg[$k]['n']++;
-        }
-        $out = [];
-        foreach ($agg as $x) $out[] = self::metricRow('conversion', $x['p'], $x['a'], $x['n'], $x['n'], 0, $x['c']);
-        return $out;
+        return self::metricRows('conversion', $sql . ' GROUP BY d.process_name, c.agent_name, c.closure_type', $params);
     }
 
+    /* value = answered, cnt = dialled, per note category. */
     private static function trackerObActivity(string $p, ?string $from, ?string $to): array
     {
-        $params = [];
-        $map = self::processNameMap();
-        $sql = "SELECT agent_number, disposition, COUNT(*) n FROM call_disposition WHERE call_type = 'OUTBOUND'";
-        $sql .= self::dateFilterSql('call_date', $from, $to, $params);
-        $sql .= ' GROUP BY agent_number, disposition';
         $agg = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $sid = (int) preg_replace('/\D+/', '', (string) $r['agent_number']);
-            $pn = $map[$sid] ?? $p;
-            $an = (string) $r['agent_number'];
-            $k = $pn . '|' . $an;
-            if (!isset($agg[$k])) $agg[$k] = ['p' => $pn, 'a' => $an, 'connected' => 0, 'total' => 0];
-            $agg[$k]['total'] += (int) $r['n'];
-            if (stripos((string) $r['disposition'], 'Answer') !== false || stripos((string) $r['disposition'], 'Connect') !== false) {
-                $agg[$k]['connected'] += (int) $r['n'];
-            }
+        foreach (self::notedCalls($p, $from, $to, "c.call_type = 'OUTBOUND'") as $r) {
+            $k = $r['process_name'] . '|' . $r['agent'] . '|' . $r['category'];
+            $agg[$k] ??= self::metricRow('ob_activity', $r['process_name'], $r['agent'], 0, 0, null, $r['category']);
+            $agg[$k]['value'] += (int) $r['answered'];
+            $agg[$k]['cnt'] += (int) $r['n'];
         }
+        return array_values($agg);
+    }
+
+    /* Calls grouped by the first part of their note, with the SIP resolved to an
+       agent. Calls on numbers that are not an agent's SIP are left out. */
+    private static function notedCalls(string $p, ?string $from, ?string $to, string $where, string $noteCol = "SUBSTRING_INDEX(c.note, ',', 1)"): array
+    {
+        $params = [];
+        $sql = "SELECT c.service_id, d.process_name, c.agent_number, c.call_date, $noteCol AS category,
+                       COUNT(*) AS n, SUM(c.disposition = 'Answer') AS answered
+                FROM call_disposition c JOIN dim_process d ON d.service_id = c.service_id
+                WHERE c.note IS NOT NULL AND c.note <> '' AND $where";
+        $sql .= self::processFilterSql('c', $p, $params);
+        $sql .= self::dateFilterSql('c.call_date', $from, $to, $params);
+        $sql .= ' GROUP BY c.service_id, d.process_name, c.agent_number, c.call_date, category';
         $out = [];
-        foreach ($agg as $x) {
-            if ($p !== '' && $x['p'] !== $p && $p !== 'Facility') continue;
-            $out[] = self::metricRow('ob_activity', $x['p'], $x['a'], $x['connected'], $x['total']);
+        $names = self::sipNames($from, $to);
+        foreach (DB::query($sql, $params) as $r) {
+            $sid = $r['service_id'];
+            $date = substr((string) $r['call_date'], 0, 10);
+            $r['agent'] = $names["$sid|$date|{$r['agent_number']}"] ?? null;
+            if ($r['agent'] !== null) $out[] = $r;
         }
         return $out;
     }
 
+    /* service|date|SIP -> agent. Per day, because SIPs get handed over. */
+    private static function sipNames(?string $from, ?string $to): array
+    {
+        $params = [];
+        $names = [];
+        $sql = 'SELECT service_id, report_date, agent_sip, agent_name FROM daywise_summary WHERE 1=1' . self::dateFilterSql('report_date', $from, $to, $params);
+        foreach (DB::query($sql, $params) as $r) {
+            $names[$r['service_id'] . '|' . substr((string) $r['report_date'], 0, 10) . '|' . $r['agent_sip']] = $r['agent_name'];
+        }
+        return $names;
+    }
+
+    /* score carries the hour of day. */
     private static function trackerHourly(string $p, ?string $from, ?string $to): array
     {
         $params = [];
-        $map = self::processNameMap();
-        $sql = "SELECT agent_number, HOUR(start_time) hr, disposition, COUNT(*) n FROM call_disposition
-                WHERE call_type = 'INBOUND' AND (disposition LIKE '%Miss%' OR disposition LIKE '%Abandon%')";
-        $sql .= self::dateFilterSql('call_date', $from, $to, $params);
-        $sql .= ' GROUP BY agent_number, HOUR(start_time), disposition';
-        $agg = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $sid = (int) preg_replace('/\D+/', '', (string) $r['agent_number']);
-            $pn = $map[$sid] ?? $p;
-            if ($p !== '' && $pn !== $p && !($p === 'Facility' && in_array($pn, ['Infres','VMM','Nihon'], true))) continue;
-            $k = $r['hr'] . '|' . $r['disposition'];
-            if (!isset($agg[$k])) $agg[$k] = ['hr' => (int) $r['hr'], 'type' => (string) $r['disposition'], 'n' => 0];
-            $agg[$k]['n'] += (int) $r['n'];
-        }
-        $out = [];
-        foreach ($agg as $x) $out[] = self::metricRow('hourly_missed', $p, '', $x['n'], 0, $x['hr'], $x['type']);
-        return $out;
+        $sql = "SELECT d.process_name, c.disposition AS category, HOUR(c.start_time) AS score, COUNT(*) AS value
+                FROM call_disposition c JOIN dim_process d ON d.service_id = c.service_id
+                WHERE c.call_type = 'INBOUND' AND c.disposition <> 'Answer'";
+        $sql .= self::processFilterSql('c', $p, $params);
+        $sql .= self::dateFilterSql('c.call_date', $from, $to, $params);
+        return self::metricRows('hourly_missed', $sql . ' GROUP BY d.process_name, c.disposition, HOUR(c.start_time)', $params);
     }
 
     private static function trackerFreshCalls(string $p, ?string $from, ?string $to): array
     {
+        $agg = [];
+        foreach (self::notedCalls($p, $from, $to, "c.note LIKE '%Fresh%'") as $r) {
+            $cat = stripos($r['category'], 'OB on missed') === 0 ? 'Call Back on Missed' : 'Fresh Inbound';
+            $k = $r['process_name'] . '|' . $r['agent'] . '|' . $cat;
+            $agg[$k] ??= self::metricRow('fresh_calls_cdr', $r['process_name'], $r['agent'], 0, null, null, $cat);
+            $agg[$k]['value'] += (int) $r['n'];
+        }
         $params = [];
-        $sql = "SELECT agent_number, note, COUNT(*) n FROM call_disposition
-                WHERE call_type = 'INBOUND' AND note IS NOT NULL AND note <> ''";
-        $sql .= self::dateFilterSql('call_date', $from, $to, $params);
-        $sql .= ' GROUP BY agent_number, note';
-        $out = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $n = strtolower((string) $r['note']);
-            $cat = (strpos($n, 'call back') !== false || strpos($n, 'callback') !== false) ? 'Call Back on Missed' : 'Fresh Inbound';
-            $out[] = self::metricRow('fresh_calls_cdr', $p, (string) $r['agent_number'], (int) $r['n'], 0, 0, $cat);
+        $sql = 'SELECT d.process_name, m.agent_name, SUM(m.inbound_cases) AS fresh, SUM(m.outbound_cases) AS callback
+                FROM crm_daily_summary m JOIN dim_process d ON d.service_id = m.service_id WHERE 1=1';
+        $sql .= self::processFilterSql('m', $p, $params);
+        $sql .= self::dateFilterSql('m.report_date', $from, $to, $params);
+        foreach (DB::query($sql . ' GROUP BY d.process_name, m.agent_name', $params) as $r) {
+            $agg[] = self::metricRow('fresh_calls_crm', $r['process_name'], $r['agent_name'], $r['fresh'], null, null, 'Fresh Inbound');
+            $agg[] = self::metricRow('fresh_calls_crm', $r['process_name'], $r['agent_name'], $r['callback'], null, null, 'Call Back on Missed');
         }
-        $params2 = [];
-        $sql2 = 'SELECT agent_name, inbound_cases, case_logged_call FROM crm_daily_summary WHERE 1=1';
-        $sql2 .= self::dateFilterSql('report_date', $from, $to, $params2);
-        foreach (DB::query($sql2, $params2) as $r) {
-            $out[] = self::metricRow('fresh_calls_crm', $p, (string) $r['agent_name'], (int) ($r['inbound_cases'] ?? 0), 0, 0, 'Fresh Inbound');
-            $out[] = self::metricRow('fresh_calls_crm', $p, (string) $r['agent_name'], (int) ($r['case_logged_call'] ?? 0), 0, 0, 'Call Back on Missed');
-        }
-        return $out;
+        return array_values($agg);
     }
 
-    /* Facility "Cases as per STg Tagging" -- CDR notes tagged "Case Logged,N"
-       where N is the number of cases logged on that call. Resolve the CDR
-       agent_number (SIP / alt number) to the same agent name used by
-       combined_summary so the chart's process||agent join matches. */
+    /* Facility only. Notes read "Case Logged,N": N cases on that call, 1 when
+       there is no number, 0 for "Case Logged,More...". */
     private static function trackerStgTagging(string $p, ?string $from, ?string $to): array
     {
-        $params = [];
-        $sql = "SELECT c.service_id, d.process_name, c.agent_number,
-                       COALESCE(aan.sip, c.agent_number) AS resolved_sip, c.call_date, c.note
-                FROM call_disposition c
-                LEFT JOIN dim_process d ON d.service_id = c.service_id
-                LEFT JOIN agent_alt_numbers aan
-                  ON aan.service_id = c.service_id AND aan.alt_number = c.agent_number
-                WHERE c.service_id IN (295, 338, 741) AND c.note LIKE 'Case Logged%'";
-        $sql .= self::dateFilterSql('c.call_date', $from, $to, $params);
-        $sql .= ' ORDER BY c.call_date';
-
-        // SIP -> agent name, preferring the day's daywise_summary attribution,
-        // then essl_agent_mapping (same mapping as combined_summary_daily_job).
-        $dayAgent = [];
-        foreach (DB::query('SELECT service_id, report_date, agent_sip, agent_name FROM daywise_summary') as $r) {
-            $dayAgent[$r['service_id'] . '|' . substr((string) $r['report_date'], 0, 10) . '|' . $r['agent_sip']] = $r['agent_name'];
-        }
-        $sipAgent = [];
-        foreach (DB::query('SELECT service_id, sip, agent_name FROM essl_agent_mapping') as $r) {
-            $k = $r['service_id'] . '|' . $r['sip'];
-            if (!isset($sipAgent[$k])) $sipAgent[$k] = $r['agent_name'];
-        }
-
         $agg = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $sid = (int) $r['service_id'];
-            $sip = (string) $r['resolved_sip'];
-            $date = substr((string) $r['call_date'], 0, 10);
-            $agent = $dayAgent[$sid . '|' . $date . '|' . $sip]
-                ?? ($sipAgent[$sid . '|' . $sip] ?? null)
-                ?? $sip;
-            $note = (string) $r['note'];
-            $cnt = 1;
-            if (preg_match('/Case Logged\s*,\s*(\d+)/i', $note, $m)) $cnt = max(1, (int) $m[1]);
-            elseif (preg_match('/(\d+)\s*$/', $note, $m)) $cnt = max(1, (int) $m[1]);
-            $pn = (string) ($r['process_name'] ?? '');
-            if ($p !== '' && $p !== 'Facility' && $pn !== $p) continue;
-            $k = $pn . '|' . $agent;
-            if (!isset($agg[$k])) $agg[$k] = ['p' => $pn, 'a' => $agent, 'v' => 0, 'n' => 0];
-            $agg[$k]['v'] += $cnt;
-            $agg[$k]['n'] += 1;
+        foreach (self::notedCalls($p, $from, $to, "c.service_id IN (295, 338, 741) AND c.note LIKE 'Case Logged%'", "SUBSTRING_INDEX(c.note, ',', 2)") as $r) {
+            $k = $r['process_name'] . '|' . $r['agent'];
+            $agg[$k] ??= self::metricRow('stg_tagging', $r['process_name'], $r['agent'], 0, 0);
+            $parts = explode(',', $r['category'], 2);
+            $agg[$k]['value'] += (isset($parts[1]) ? (int) trim($parts[1]) : 1) * (int) $r['n'];
+            $agg[$k]['cnt'] += (int) $r['n'];
         }
-        $out = [];
-        foreach ($agg as $x) $out[] = self::metricRow('stg_tagging', $x['p'], $x['a'], $x['v'], $x['n']);
-        return $out;
+        return array_values($agg);
     }
 
-    /* PSRI Leads Management / No Show / OB Follow-ups -- long-format rows
-       (source, metric_type, agent_name, value) consumed by the three PSRI
-       agent-wise charts, read from the staging tables built by the PSRI sync. */
+    /* PSRI Leads / No Show come from the staging tables; OB Followups moved into
+       the CRM's prospect_activity_log in Dec 2026 (same rules as Build Query G1
+       in psri_daily_report_email.json). */
     private static function trackerPsriObDetail(?string $from, ?string $to): array
     {
         $specs = [
-            ['Leads', 'psri_leads_by_agent', [
-                ['Total', 'total_count'], ['Connected', 'connected_count'], ['Booked+Visited', 'booked_visited_count'],
-            ]],
-            ['No Show', 'psri_no_show_by_agent', [
-                ['Total', 'total_count'], ['Connected', 'connected_count'],
-                ['Already Visited', 'already_visited_count'], ['Rescheduled', 'rescheduled_count'],
-            ]],
-            ['OB Followups', 'psri_ob_followups_by_agent', [
-                ['Total', 'total_count'], ['Connected', 'connected_count'], ['Booked+Already Visited', 'booked_already_visited_count'],
-            ]],
+            ['Leads', 'psri_leads_by_agent', ['Total' => 'total_count', 'Connected' => 'connected_count', 'Booked+Visited' => 'booked_visited_count']],
+            ['No Show', 'psri_no_show_by_agent', ['Total' => 'total_count', 'Connected' => 'connected_count',
+                'Already Visited' => 'already_visited_count', 'Rescheduled' => 'rescheduled_count']],
         ];
         $out = [];
         foreach ($specs as [$source, $table, $metrics]) {
             $params = [];
-            $sql = "SELECT * FROM `$table` WHERE 1=1" . self::dateFilterSql('report_date', $from, $to, $params);
-            foreach (DB::query($sql, $params) as $r) {
-                $agent = trim((string) ($r['agent_name'] ?? ''));
-                if ($agent === '') continue;
-                foreach ($metrics as [$label, $col]) {
-                    $out[] = [
-                        'source' => $source,
-                        'metric_type' => $label,
-                        'agent_name' => $agent,
-                        'value' => (int) ($r[$col] ?? 0),
-                    ];
-                }
+            $cols = implode(', ', array_map(fn($c) => "SUM($c) AS $c", $metrics));
+            $sql = "SELECT agent_name, $cols FROM `$table` WHERE 1=1" . self::dateFilterSql('report_date', $from, $to, $params);
+            foreach (DB::query($sql . ' GROUP BY agent_name', $params) as $r) {
+                foreach ($metrics as $label => $col) $out[] = ['source' => $source, 'metric_type' => $label, 'agent_name' => $r['agent_name'], 'value' => $r[$col]];
             }
         }
+        $params = [];
+        $sql = "SELECT agent_name,
+                  CASE WHEN action = 'call_attempt' THEN 'Total'
+                       WHEN action = 'status_change' AND field_changed = 'call_status' AND new_value = 'Connected' THEN 'Connected'
+                       WHEN action = 'status_change' AND field_changed = 'lead_status'
+                            AND new_value IN ('Appointment Booked','Already Visited in our Hospital') THEN 'Booked+Already Visited' END AS metric_type,
+                  COUNT(*) AS value
+                FROM psri.prospect_activity_log WHERE 1=1" . self::dateFilterSql('DATE(created)', $from, $to, $params);
+        foreach (DB::query($sql . ' GROUP BY 1, 2 HAVING metric_type IS NOT NULL', $params) as $r) $out[] = ['source' => 'OB Followups'] + $r;
         return $out;
     }
 
     private static function trackerEmailProductivity(string $p, ?string $from, ?string $to): array
     {
         $params = [];
-        $sql = 'SELECT e.agent_name, e.email_count, d.process_name FROM email_tagged_daily e LEFT JOIN dim_process d ON d.service_id = e.service_id WHERE 1=1';
+        // MySQL groups names case-insensitively, merging "sachin yadav" and "Sachin Yadav".
+        $sql = "SELECT d.process_name, MIN(e.agent_name) AS agent_name, SUM(e.email_count) AS value, COUNT(*) AS cnt
+                FROM email_tagged_daily e JOIN dim_process d ON d.service_id = e.service_id WHERE e.agent_name <> 'Testing'";
         $sql .= self::processFilterSql('e', $p, $params);
         $sql .= self::dateFilterSql('e.report_date', $from, $to, $params);
-        $agg = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $k = ($r['process_name'] ?? '') . '|' . ($r['agent_name'] ?? '');
-            if (!isset($agg[$k])) $agg[$k] = ['p' => $r['process_name'] ?? '', 'a' => $r['agent_name'] ?? '', 'v' => 0, 'n' => 0];
-            $agg[$k]['v'] += (int) ($r['email_count'] ?? 0);
-            $agg[$k]['n']++;
-        }
-        $out = [];
-        foreach ($agg as $x) $out[] = self::metricRow('email_productivity', $x['p'], $x['a'], $x['v'], $x['n']);
-        return $out;
+        return self::metricRows('email_productivity', $sql . ' GROUP BY d.process_name, e.agent_name', $params);
     }
 
+    /* Same rules as tracker_appreciation_escalation_webhook.json. */
     private static function trackerAppreciationEscalation(string $p, ?string $from, ?string $to): array
     {
         $params = [];
-        $sql = "SELECT a.type, a.agent_name, a.count, d.process_name FROM activity_tracker a
-                LEFT JOIN dim_process d ON d.service_id = a.service_id
-                WHERE a.type IN ('Appreciation','Escalation')";
+        $agent = "CASE WHEN a.service_id = 1702 AND TRIM(a.agent_name) IN ('Admin','Sagarika') THEN 'Sagarika Bose'
+                       WHEN a.service_id = 1702 AND TRIM(a.agent_name) = 'Gulshan' THEN 'Gulshan Khan'
+                       WHEN a.service_id = 1702 AND TRIM(a.agent_name) = 'Avijit' THEN 'Avijit Dey'
+                       ELSE TRIM(a.agent_name) END";
+        $sql = "SELECT a.type, d.process_name, $agent AS agent_name, SUM(COALESCE(a.count, 1)) AS value, COUNT(*) AS cnt
+                FROM activity_tracker a JOIN dim_process d ON d.service_id = a.service_id
+                WHERE (a.type = 'Escalation' OR (a.type = 'Appreciation' AND (a.final_status IS NULL OR a.final_status <> 'No')))";
         $sql .= self::processFilterSql('a', $p, $params);
         $sql .= self::dateFilterSql('a.report_date', $from, $to, $params);
-        $agg = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $k = strtolower((string) $r['type']) . '|' . ($r['process_name'] ?? '') . '|' . ($r['agent_name'] ?? '');
-            if (!isset($agg[$k])) $agg[$k] = ['t' => strtolower((string) $r['type']), 'p' => $r['process_name'] ?? '', 'a' => $r['agent_name'] ?? '', 'v' => 0];
-            $agg[$k]['v'] += (int) ($r['count'] ?? 1);
-        }
         $out = [];
-        foreach ($agg as $x) $out[] = self::metricRow($x['t'], $x['p'], $x['a'], $x['v']);
+        foreach (DB::query($sql . " GROUP BY a.type, d.process_name, $agent", $params) as $r) {
+            $out[] = self::metricRow(strtolower($r['type']), $r['process_name'], $r['agent_name'], $r['value'], $r['cnt']);
+        }
         return $out;
     }
 
+    /* psri.cases.created is UTC, hence +330 minutes to get the IST day. */
     private static function trackerPsriAppointments(string $p, ?string $from, ?string $to): array
     {
         $params = [];
-        $sql = 'SELECT agent_name, inbound_cases, outbound_cases, extra FROM crm_daily_summary WHERE 1=1';
-        $sql .= self::dateFilterSql('report_date', $from, $to, $params);
-        $agg = [];
-        foreach (DB::query($sql, $params) as $r) {
-            $a = (string) $r['agent_name'];
-            if (!isset($agg[$a])) $agg[$a] = ['crm' => 0, 'incomplete' => 0];
-            $agg[$a]['crm'] += (int) ($r['inbound_cases'] ?? 0) + (int) ($r['outbound_cases'] ?? 0);
-            $extra = json_decode((string) ($r['extra'] ?? ''), true);
-            if (is_array($extra)) $agg[$a]['incomplete'] += (int) ($extra['escalation_open'] ?? 0);
-        }
+        $sql = "SELECT COALESCE(u.name, c.assigned_to) AS agent_name,
+                       SUM(c.is_appointment = 1 AND c.appointment_status <> '' AND c.status <> 'Incomplete') AS appointments,
+                       SUM(c.type_of_call = 'Inbound' AND c.status <> 'Incomplete') AS crm_cases,
+                       SUM(c.status = 'Incomplete') AS incomplete
+                FROM psri.cases c LEFT JOIN psri.users u ON u.user_id = c.assigned_to
+                WHERE c.channel <> 'Web'" . self::dateFilterSql('DATE(c.created + INTERVAL 330 MINUTE)', $from, $to, $params);
+        $rows = DB::query($sql . ' GROUP BY COALESCE(u.name, c.assigned_to)', $params);
         $out = [];
-        foreach ($agg as $a => $x) {
-            $out[] = self::metricRow('psri_crm_cases', 'PSRI', $a, $x['crm']);
-            $out[] = self::metricRow('psri_incomplete_cases', 'PSRI', $a, $x['incomplete']);
+        foreach (['psri_appointments' => 'appointments', 'psri_crm_cases' => 'crm_cases', 'psri_incomplete_cases' => 'incomplete'] as $type => $col) {
+            foreach ($rows as $r) $out[] = self::metricRow($type, 'PSRI', $r['agent_name'], (int) $r[$col]);
         }
         return $out;
     }
@@ -683,6 +770,8 @@ class BuiltinEndpoints
         $sql .= ' ORDER BY c.report_date ASC, c.agent_name ASC';
         $out = [];
         foreach (DB::query($sql, $params) as $r) {
+            // n8n's VMM feed only lists days with activity it reports on.
+            if ($process === 'VMM' && !((int) $r['case_logged_email'] + (int) $r['resolved_cases'] + (int) $r['case_update'] + (int) $r['reminder'])) continue;
             $agent = (string) ($r['agent_name'] ?? '');
             if (isset($nameMap[$agent])) $agent = $nameMap[$agent];
             elseif (isset($nameMap[strtolower($agent)])) $agent = $nameMap[strtolower($agent)];

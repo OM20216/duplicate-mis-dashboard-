@@ -11,6 +11,9 @@ return [
         'password' => 'db_password',
         'charset' => 'utf8mb4',
     ],
+    // Full offline mode (no upstream n8n proxy):
+    // 'webhook_upstream' => '',
+    // 'schedule_timezone' => 'Asia/Kolkata',
     // Optional:
     // 'node_bin' => 'node',
     // 'workflows_dir' => realpath(__DIR__ . '/..'),

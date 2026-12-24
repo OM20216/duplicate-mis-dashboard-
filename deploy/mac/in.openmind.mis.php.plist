@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>in.openmind.mis.php</string>
+	<key>UserName</key><string>@USER@</string>
+	<key>WorkingDirectory</key><string>@APP@</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@PHP_DIR@/sbin/php-fpm</string>
+		<string>--nodaemonize</string>
+		<string>--fpm-config</string>
+		<string>@RUN@/php-fpm.conf</string>
+	</array>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>StandardOutPath</key><string>@RUN@/php.log</string>
+	<key>StandardErrorPath</key><string>@RUN@/php.log</string>
+</dict>
+</plist>
