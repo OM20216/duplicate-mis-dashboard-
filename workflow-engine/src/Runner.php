@@ -200,12 +200,15 @@ class Runner
             if (!is_string($query)) $query = strval($query);
             $query = trim($query);
             if ($query === '') continue;
-            if (stripos($query, 'select') === 0 || stripos($query, 'show') === 0 || stripos($query, 'with') === 0) {
-                $rows = DB::query($query);
-                foreach ($rows as $r) $allRows[] = ['json' => $r];
+            // DB::query() returns row arrays for result sets (including SELECTs
+            // preceded by -- comments or WITH clauses) and ['affected' => n] for
+            // statements without a result set. n8n's MySQL node emits one item
+            // per row, so never pack a whole result set into a single item.
+            $res = DB::query($query);
+            if (is_array($res) && isset($res['affected'])) {
+                $allRows[] = ['json' => $res];
             } else {
-                $res = DB::query($query);
-                $allRows[] = ['json' => is_array($res) ? $res : ['result' => $res]];
+                foreach ((array)$res as $r) $allRows[] = ['json' => $r];
             }
         }
         return ['items' => $allRows ?: [['json' => ['ok' => true]]]];

@@ -21,12 +21,15 @@ $cfg = [
     // Excel, external CRM DBs, etc.) is not staged in the local MySQL server.
     // Set to '' to disable proxying and rely on local handlers/workflows only.
     'webhook_upstream' => getenv('WEBHOOK_UPSTREAM') ?: 'https://automation.openmindhelpline.com/webhook/',
+    // Timezone for n8n scheduleTrigger "at hour" rules (all exported daily
+    // workflows are scheduled in IST). Override with SCHEDULE_TIMEZONE if needed.
+    'schedule_timezone' => getenv('SCHEDULE_TIMEZONE') ?: 'Asia/Kolkata',
 ];
 
 if (isset($localCfg['mysql']) && is_array($localCfg['mysql'])) {
     $cfg['mysql'] = array_merge($cfg['mysql'], $localCfg['mysql']);
 }
-foreach (['workflows_dir', 'node_bin', 'webhook_upstream'] as $k) {
+foreach (['workflows_dir', 'node_bin', 'webhook_upstream', 'schedule_timezone'] as $k) {
     if (isset($localCfg[$k]) && $localCfg[$k] !== '') $cfg[$k] = $localCfg[$k];
 }
 

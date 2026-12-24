@@ -1,0 +1,1392 @@
+{
+  "name": "PSRI Daily Report Email",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates1').first().json.day;\nconst query = `SELECT connected_count, booked_visited_count, total_count, connected_count_mtd, booked_visited_count_mtd, total_count_mtd FROM calls.psri_leads WHERE service_id = 1287 AND report_date = '${d}';`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -96,
+        1280
+      ],
+      "id": "6401bf2c-012c-4765-99ac-5e9e60b46813",
+      "name": "Build Query E"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        112,
+        1280
+      ],
+      "id": "0256220e-1eb0-404a-9241-99e2d8dc6152",
+      "name": "Exec Query E",
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates1').first().json.day;\nconst query = `SELECT connected_count, already_visited_count, rescheduled_count, total_count, connected_count_mtd, already_visited_count_mtd, rescheduled_count_mtd, total_count_mtd FROM calls.psri_no_show WHERE service_id = 1287 AND report_date = '${d}';`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        304,
+        1280
+      ],
+      "id": "1ded58b4-eba2-4707-a905-8ed655dab98c",
+      "name": "Build Query F"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        512,
+        1280
+      ],
+      "id": "0a285470-9870-4dd6-be78-f04ba6a96621",
+      "name": "Exec Query F",
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates1').first().json.day;\nconst query = `SELECT connected_count, booked_already_visited_count, total_count, connected_count_mtd, booked_already_visited_count_mtd, total_count_mtd FROM calls.psri_ob_followups WHERE service_id = 1287 AND report_date = '${d}';`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        704,
+        1280
+      ],
+      "id": "a40d245d-d8f9-46fe-9b39-5671ce7d0b2b",
+      "name": "Build Query G"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        912,
+        1280
+      ],
+      "id": "a6f7f849-7031-4f60-a304-e93e8d7c855d",
+      "name": "Exec Query G",
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates').first().json.day, from = $('Compute Dates').first().json.mtdFrom, to = $('Compute Dates').first().json.mtdTo;\n// Reads psri.cases directly (the in-house CRM) instead of the old\n// calls.psri_high_value snapshot table, which was only ever populated by a\n// VTiger-login-based n8n job (crm_psri_highvalue_daily.json) that silently\n// started writing zero rows from 2026-10-31 onward. psri.cases already\n// holds full history, so there's nothing to backfill -- querying it live\n// for both \"yesterday\" and MTD gives correct numbers for any date range.\n// Dedup is SAME-DAY by contact_id, same rule the old VTiger job used: the\n// first high-value case for a given contact_id on a date = Unique, any\n// further case for that same contact_id on the SAME date = Duplicate.\nconst query = `\nWITH hv_raw AS (\n  SELECT\n    DATE(created + INTERVAL 330 MINUTE) AS report_date,\n    contact_id,\n    CASE\n      WHEN LOWER(TRIM(type_of_procedure)) = 'day care procedure' THEN 'day_care'\n      WHEN LOWER(TRIM(type_of_procedure)) = 'surgery' THEN 'surgery'\n      WHEN LOWER(TRIM(type_of_procedure)) = 'transplant' THEN 'transplant'\n      WHEN LOWER(TRIM(type_of_procedure)) = 'dialysis' THEN 'dialysis'\n      ELSE 'other'\n    END AS bucket,\n    ROW_NUMBER() OVER (PARTITION BY DATE(created + INTERVAL 330 MINUTE), contact_id ORDER BY created) AS rn\n  FROM psri.cases\n  WHERE is_high_value = 1 AND channel <> 'Web'\n    AND created + INTERVAL 330 MINUTE >= '${from}'\n    AND created + INTERVAL 330 MINUTE < DATE_ADD('${to}', INTERVAL 1 DAY)\n)\nSELECT\n  SUM(CASE WHEN report_date = '${d}' AND rn = 1 THEN 1 ELSE 0 END) AS day_total_unique,\n  SUM(CASE WHEN report_date = '${d}' AND rn > 1 THEN 1 ELSE 0 END) AS day_total_duplicate,\n  SUM(CASE WHEN rn = 1 THEN 1 ELSE 0 END) AS mtd_total_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='day_care' AND rn=1 THEN 1 ELSE 0 END) AS day_dc_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='day_care' AND rn>1 THEN 1 ELSE 0 END) AS day_dc_duplicate,\n  SUM(CASE WHEN bucket='day_care' AND rn=1 THEN 1 ELSE 0 END) AS mtd_dc_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='surgery' AND rn=1 THEN 1 ELSE 0 END) AS day_surg_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='surgery' AND rn>1 THEN 1 ELSE 0 END) AS day_surg_duplicate,\n  SUM(CASE WHEN bucket='surgery' AND rn=1 THEN 1 ELSE 0 END) AS mtd_surg_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='transplant' AND rn=1 THEN 1 ELSE 0 END) AS day_trans_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='transplant' AND rn>1 THEN 1 ELSE 0 END) AS day_trans_duplicate,\n  SUM(CASE WHEN bucket='transplant' AND rn=1 THEN 1 ELSE 0 END) AS mtd_trans_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='dialysis' AND rn=1 THEN 1 ELSE 0 END) AS day_dial_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='dialysis' AND rn>1 THEN 1 ELSE 0 END) AS day_dial_duplicate,\n  SUM(CASE WHEN bucket='dialysis' AND rn=1 THEN 1 ELSE 0 END) AS mtd_dial_unique\nFROM hv_raw;`;\nreturn [{ json: { query } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        1280
+      ],
+      "id": "5d7684e4-932c-4b36-be1e-aeba032a1e2c",
+      "name": "Build Query H"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        1312,
+        1280
+      ],
+      "id": "25c8b85b-04f3-4517-be30-39af144453b0",
+      "name": "Exec Query H",
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const from = $('Compute Dates1').first().json.mtdFrom;\nconst to = $('Compute Dates1').first().json.mtdTo;\n\nconst reasonCase = (label, callForValues) => {\n  const list = callForValues.map(v => `'${v.replace(/'/g, \"''\")}'`).join(',');\n  return `\nSELECT 'Reasons for Call' AS category, '${label}' AS metric, DATE(created + INTERVAL 330 MINUTE) AS day, COUNT(*) AS cnt\nFROM psri.cases\nWHERE channel != 'Web' AND DATE(created + INTERVAL 330 MINUTE) BETWEEN '${from}' AND '${to}'\n  AND REPLACE(TRIM(call_for), '/ ', '/') IN (${list})\nGROUP BY DATE(created + INTERVAL 330 MINUTE)`;\n};\n\nconst query = `\n-- Call Matrix (A1)\nSELECT 'Call Matrix' AS category, 'Overall Calls (Total)' AS metric, cd.call_date AS day, COUNT(*) AS cnt\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' GROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'During Working Hours', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'During Non-Working Hours', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND NOT EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'Inbound Answered (CC) IVR=1', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition='Answer' AND cd.ivr='Appointement/Other'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'Outbound Dialed', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='OUTBOUND'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'Missed Calls (CC) IVR=1', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.ivr='Appointement/Other' AND cd.customer <> '1130611700'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n  AND NOT EXISTS (SELECT 1 FROM calls.call_disposition cd2 WHERE cd2.service_id=cd.service_id AND cd2.customer=cd.customer AND cd2.call_date=cd.call_date AND cd2.disposition='Answer' AND cd2.id<>cd.id AND cd2.call_type='INBOUND')\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'Missed from 30611700 (CC) IVR=1', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.ivr='Appointement/Other' AND cd.customer='1130611700'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'Missed Calls (Over All)', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.customer<>'1130611700'\n  AND NOT EXISTS (SELECT 1 FROM calls.call_disposition cd2 WHERE cd2.service_id=cd.service_id AND cd2.customer=cd.customer AND cd2.call_date=cd.call_date AND cd2.disposition='Answer' AND cd2.id<>cd.id AND cd2.call_type='INBOUND')\nGROUP BY cd.call_date\n\n-- Missed Call Callback (A2)\nUNION ALL\nSELECT 'Missed Call Callback', 'Missed Calls Attempted', missed.call_date, COUNT(*) FROM (\n  SELECT DISTINCT cd.call_date, cd.customer, cd.service_id FROM calls.call_disposition cd\n  WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n    AND cd.disposition IN ('Agent Missed','IVR Missed','Queue Missed','Service Missed')\n) missed\nJOIN calls.call_disposition ob ON ob.service_id = missed.service_id AND ob.customer = missed.customer AND ob.call_date = missed.call_date AND ob.call_type = 'OUTBOUND'\nGROUP BY missed.call_date\n\nUNION ALL\nSELECT 'Missed Call Callback', 'Missed Calls Answered', call_date, SUM(CASE WHEN disposition='Answer' THEN 1 ELSE 0 END) FROM (\n  SELECT missed.call_date, ob.disposition FROM (\n    SELECT DISTINCT cd.call_date, cd.customer, cd.service_id FROM calls.call_disposition cd\n    WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n      AND cd.disposition IN ('Agent Missed','IVR Missed','Queue Missed','Service Missed')\n  ) missed\n  JOIN calls.call_disposition ob ON ob.service_id = missed.service_id AND ob.customer = missed.customer AND ob.call_date = missed.call_date AND ob.call_type = 'OUTBOUND'\n) cb GROUP BY call_date\n\nUNION ALL\nSELECT 'Missed Call Callback', 'Missed Calls Not Answered', call_date, SUM(CASE WHEN disposition<>'Answer' THEN 1 ELSE 0 END) FROM (\n  SELECT missed.call_date, ob.disposition FROM (\n    SELECT DISTINCT cd.call_date, cd.customer, cd.service_id FROM calls.call_disposition cd\n    WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n      AND cd.disposition IN ('Agent Missed','IVR Missed','Queue Missed','Service Missed')\n  ) missed\n  JOIN calls.call_disposition ob ON ob.service_id = missed.service_id AND ob.customer = missed.customer AND ob.call_date = missed.call_date AND ob.call_type = 'OUTBOUND'\n) cb GROUP BY call_date\n\n-- IVR Hits (B)\nUNION ALL\nSELECT 'IVR Hits', COALESCE(cd.ivr, '(blank / IVR Missed)'), cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\nGROUP BY cd.ivr, cd.call_date\n\n-- IVR Bifurcation (C)\nUNION ALL\nSELECT 'IVR Bifurcation', CONCAT(ivr_label, ' - Total'), day, total FROM (\n  SELECT CASE WHEN cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance') THEN cd.ivr END AS ivr_label,\n    cd.call_date AS day, COUNT(*) AS total\n  FROM calls.call_disposition cd\n  WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n    AND cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance')\n    AND (cd.ivr <> 'Appointement/Other' OR NOT EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id = cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern = 'All days' OR DAYOFWEEK(cd.start_time) <> 1)))\n  GROUP BY ivr_label, cd.call_date\n) c WHERE ivr_label IS NOT NULL\nUNION ALL\nSELECT 'IVR Bifurcation', CONCAT(ivr_label, ' - Answered'), day, answered FROM (\n  SELECT CASE WHEN cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance') THEN cd.ivr END AS ivr_label,\n    cd.call_date AS day, SUM(CASE WHEN cd.disposition='Answer' THEN 1 ELSE 0 END) AS answered\n  FROM calls.call_disposition cd\n  WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n    AND cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance')\n    AND (cd.ivr <> 'Appointement/Other' OR NOT EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id = cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern = 'All days' OR DAYOFWEEK(cd.start_time) <> 1)))\n  GROUP BY ivr_label, cd.call_date\n) c WHERE ivr_label IS NOT NULL\nUNION ALL\nSELECT 'IVR Bifurcation', CONCAT(ivr_label, ' - Missed'), day, missed FROM (\n  SELECT CASE WHEN cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance') THEN cd.ivr END AS ivr_label,\n    cd.call_date AS day, SUM(CASE WHEN cd.disposition<>'Answer' THEN 1 ELSE 0 END) AS missed\n  FROM calls.call_disposition cd\n  WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n    AND cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance')\n    AND (cd.ivr <> 'Appointement/Other' OR NOT EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id = cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern = 'All days' OR DAYOFWEEK(cd.start_time) <> 1)))\n  GROUP BY ivr_label, cd.call_date\n) c WHERE ivr_label IS NOT NULL\n\n-- Reasons for Call (D)\nUNION ALL ${reasonCase('Appointment', ['Appointment', 'Already taken appointment'])}\nUNION ALL ${reasonCase('Called By Mistake', ['Called By Mistake'])}\nUNION ALL ${reasonCase('Complaint/ Feedback', ['Complaint/Feedback'])}\nUNION ALL ${reasonCase('Concern Resolved', ['Concern Resolved'])}\nUNION ALL ${reasonCase('Emergency', ['Emergency'])}\nUNION ALL ${reasonCase('Enquiry or Transfer', ['Enquiry or Transfer'])}\nUNION ALL ${reasonCase('Inaudible or Call Disconnected', ['Inaudible or Call Disconnected'])}\nUNION ALL ${reasonCase('Unable to Connect', ['Unable to Connect'])}\nUNION ALL ${reasonCase('Consulted in Other Hospital', ['Consulted in Other Hospital'])}\nUNION ALL ${reasonCase('Language Barrier', ['Language Barrier'])}\n\n-- Leads (E)\nUNION ALL SELECT 'Leads', 'Connected', report_date, connected_count FROM calls.psri_leads WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'Leads', 'Booked/Visited', report_date, booked_visited_count FROM calls.psri_leads WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'Leads', 'Total', report_date, total_count FROM calls.psri_leads WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\n\n-- No-Show (F)\nUNION ALL SELECT 'No-Show', 'Connected', report_date, connected_count FROM calls.psri_no_show WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'No-Show', 'Already Visited', report_date, already_visited_count FROM calls.psri_no_show WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'No-Show', 'Rescheduled', report_date, rescheduled_count FROM calls.psri_no_show WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'No-Show', 'Total', report_date, total_count FROM calls.psri_no_show WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\n\n-- OB Followups (G)\nUNION ALL SELECT 'OB Followups', 'Connected', report_date, connected_count FROM calls.psri_ob_followups WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'OB Followups', 'Booked/Visited', report_date, booked_already_visited_count FROM calls.psri_ob_followups WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'OB Followups', 'Total', report_date, total_count FROM calls.psri_ob_followups WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\n\n-- High Value (H)\nUNION ALL SELECT 'High Value', 'Total (Unique)', report_date, total_unique FROM calls.psri_high_value WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'High Value', 'Total (Duplicate)', report_date, total_duplicate FROM calls.psri_high_value WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'High Value', 'Day Care (Unique)', report_date, day_care_unique FROM calls.psri_high_value WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'High Value', 'Day Care (Duplicate)', report_date, day_care_duplicate FROM calls.psri_high_value WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'High Value', 'Surgery (Unique)', report_date, surgery_unique FROM calls.psri_high_value WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'High Value', 'Surgery (Duplicate)', report_date, surgery_duplicate FROM calls.psri_high_value WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'High Value', 'Transplant (Unique)', report_date, transplant_unique FROM calls.psri_high_value WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'High Value', 'Transplant (Duplicate)', report_date, transplant_duplicate FROM calls.psri_high_value WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'High Value', 'Dialysis (Unique)', report_date, dialysis_unique FROM calls.psri_high_value WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'High Value', 'Dialysis (Duplicate)', report_date, dialysis_duplicate FROM calls.psri_high_value WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\n;`;\n\nreturn [{ json: { query } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1504,
+        1280
+      ],
+      "id": "60ab3bf4-b9a2-430f-bdb9-fe98dea8bb69",
+      "name": "Build Monthly Matrix Query"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        1712,
+        1280
+      ],
+      "id": "ce03f303-a71c-453b-85b8-4ba229e2a6c4",
+      "name": "Exec Monthly Matrix Query",
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const dates = $('Compute Dates1').first().json;\nconst rows = $('Exec Monthly Matrix Query').all().map(i => i.json);\nconst emailJson = $('Build Email HTML1').first().json;\n\n// MySQL DATE columns have no time-of-day component -- reading them with\n// getUTC*() (never .toISOString() on a plain Date, never local getFullYear())\n// is what avoids the IST-offset day-shift bug that silently collided Oct 28\n// into Oct 27 earlier in this project. This handles both a Date object and\n// a 'YYYY-MM-DD'-prefixed string, whichever shape the MySQL node hands back.\nfunction dayKey(v) {\n  if (v instanceof Date) {\n    const y = v.getUTCFullYear(), m = String(v.getUTCMonth() + 1).padStart(2, '0'), d = String(v.getUTCDate()).padStart(2, '0');\n    return `${y}-${m}-${d}`;\n  }\n  return String(v).slice(0, 10);\n}\n\n// Full list of calendar dates from the 1st of the month through \"yesterday\"\n// (mtdTo) -- grows by one column each day until the month completes.\nconst allDays = [];\n{\n  const [fy, fm, fd] = dates.mtdFrom.split('-').map(Number);\n  const [ty, tm, td] = dates.mtdTo.split('-').map(Number);\n  let cur = Date.UTC(fy, fm - 1, fd);\n  const end = Date.UTC(ty, tm - 1, td);\n  while (cur <= end) {\n    const d = new Date(cur);\n    allDays.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`);\n    cur += 86400000;\n  }\n}\nfunction fmtDday(iso) {\n  const [y, m, d] = iso.split('-');\n  return `${d}/${m}/${y}`;\n}\n\n// category -> metric -> date -> value, insertion order preserved so the\n// CSV comes out grouped the same way the daily email is sectioned.\nconst table = new Map();\nfunction cell(category, metric) {\n  if (!table.has(category)) table.set(category, new Map());\n  const cat = table.get(category);\n  if (!cat.has(metric)) cat.set(metric, new Map());\n  return cat.get(metric);\n}\nfor (const r of rows) {\n  cell(r.category, r.metric).set(dayKey(r.day), Number(r.cnt) || 0);\n}\n\n// Derived row: Calls Handled by CC = Inbound Answered (IVR=1) + Outbound Dialed,\n// per day -- same definition Build Email HTML uses for the single-day report.\n{\n  const answered = cell('Call Matrix', 'Inbound Answered (CC) IVR=1');\n  const dialed = cell('Call Matrix', 'Outbound Dialed');\n  const handled = cell('Call Matrix', 'Calls Handled by CC (Inb Answered+Outbound Dialled)');\n  for (const d of allDays) handled.set(d, (answered.get(d) || 0) + (dialed.get(d) || 0));\n}\n\nconst CATEGORY_ORDER = ['Call Matrix', 'Missed Call Callback', 'IVR Hits', 'IVR Bifurcation', 'Reasons for Call', 'Leads', 'No-Show', 'OB Followups', 'High Value'];\n\nfunction csvCell(v) {\n  const s = String(v);\n  return /[\",\\n]/.test(s) ? '\"' + s.replace(/\"/g, '\"\"') + '\"' : s;\n}\n\nconst header = ['Category', 'Metric', 'MTD', ...allDays.map(fmtDday)];\nconst lines = [header.map(csvCell).join(',')];\nfor (const category of CATEGORY_ORDER) {\n  const metrics = table.get(category);\n  if (!metrics) continue;\n  for (const [metric, byDate] of metrics) {\n    const values = allDays.map(d => byDate.get(d) || 0);\n    const mtd = values.reduce((s, v) => s + v, 0);\n    lines.push([category, metric, mtd, ...values].map(csvCell).join(','));\n  }\n}\nconst csv = lines.join('\\r\\n');\n\nconst monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];\nconst [mtdYear, mtdMonthNum] = dates.mtdFrom.split('-');\nconst fileLabel = monthNames[Number(mtdMonthNum) - 1] + mtdYear;\n\nreturn [{\n  json: { html: emailJson.html, subject: emailJson.subject },\n  binary: {\n    data: {\n      data: Buffer.from(csv, 'utf8').toString('base64'),\n      mimeType: 'text/csv',\n      fileName: `PSRI_Monthly_Matrix_${fileLabel}.csv`\n    }\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        112,
+        1584
+      ],
+      "id": "73c47e44-aee7-4032-8600-086759f4e787",
+      "name": "Build Monthly Matrix Output"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 10
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -2496,
+        1280
+      ],
+      "id": "0cdf1425-9cde-4ba2-ad3b-3ab9dcd76f40",
+      "name": "Daily at 10am1",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst istOffset = 5.5 * 3600000;\nconst nowIst = new Date(now.getTime() + istOffset);\nconst todayIst = new Date(Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth(), nowIst.getUTCDate()));\nconst yesterdayIst = new Date(todayIst.getTime() - 86400000);\nconst pad = n => String(n).padStart(2, '0');\nconst day = yesterdayIst.getUTCFullYear() + '-' + pad(yesterdayIst.getUTCMonth() + 1) + '-' + pad(yesterdayIst.getUTCDate());\nconst mtdFrom = yesterdayIst.getUTCFullYear() + '-' + pad(yesterdayIst.getUTCMonth() + 1) + '-01';\nconst mtdTo = day;\nfunction ordinal(n) {\n  const s = ['th', 'st', 'nd', 'rd'];\n  const v = n % 100;\n  return n + (s[(v - 20) % 10] || s[v] || s[0]);\n}\nconst dateNum = yesterdayIst.getUTCDate();\nconst monthAbbr = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][yesterdayIst.getUTCMonth()];\nconst yearShort = String(yesterdayIst.getUTCFullYear()).slice(-2);\nconst dayLabel = ordinal(dateNum) + ' ' + monthAbbr + \"'\" + yearShort;\nreturn [{ json: { day, mtdFrom, mtdTo, dayLabel } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2304,
+        1280
+      ],
+      "id": "cf865bb5-bf62-45d6-a7cb-4f95dd77ae56",
+      "name": "Compute Dates1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates1').first().json.day, from = $('Compute Dates1').first().json.mtdFrom, to = $('Compute Dates1').first().json.mtdTo;\nconst query = `\nSELECT 'Total Calls (Overall)' AS metric,\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END) AS day_val,\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END) AS mtd_val\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n\nUNION ALL\nSELECT 'Total Calls (Working Hours)',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n\nUNION ALL\nSELECT 'Total Calls (Non-Working Hours)',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND NOT EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n\nUNION ALL\nSELECT 'Inbound Answered (CC) IVR=1',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition='Answer' AND cd.ivr='Appointement/Other'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n\nUNION ALL\nSELECT 'Outbound Dialed',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='OUTBOUND'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n\nUNION ALL\nSELECT 'Missed Calls (CC) IVR=1',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.ivr='Appointement/Other' AND cd.customer <> '1130611700'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n  AND NOT EXISTS (SELECT 1 FROM calls.call_disposition cd2 WHERE cd2.service_id=cd.service_id AND cd2.customer=cd.customer AND cd2.call_date=cd.call_date AND cd2.disposition='Answer' AND cd2.id<>cd.id AND cd2.call_type='INBOUND')\n\nUNION ALL\nSELECT 'Missed from 30611700 (CC) IVR=1',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.ivr='Appointement/Other' AND cd.customer='1130611700'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n\nUNION ALL\nSELECT 'Missed Calls (Over All)',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.customer<>'1130611700'\n  AND NOT EXISTS (SELECT 1 FROM calls.call_disposition cd2 WHERE cd2.service_id=cd.service_id AND cd2.customer=cd.customer AND cd2.call_date=cd.call_date AND cd2.disposition='Answer' AND cd2.id<>cd.id AND cd2.call_type='INBOUND');`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2096,
+        1072
+      ],
+      "id": "e07b6433-cb9f-4490-bb92-e397b284f3fd",
+      "name": "Build Query A"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -1904,
+        1072
+      ],
+      "id": "e0a4bbd0-4a55-45eb-aee7-cee2a2b9ff4e",
+      "name": "Exec Query A",
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates1').first().json.day, from = $('Compute Dates1').first().json.mtdFrom, to = $('Compute Dates1').first().json.mtdTo;\nconst query = `\nWITH missed AS (\n  SELECT DISTINCT cd.call_date, cd.customer, cd.service_id\n  FROM calls.call_disposition cd\n  WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n    AND cd.call_type = 'INBOUND'\n    AND cd.disposition IN ('Agent Missed','IVR Missed','Queue Missed','Service Missed')\n),\ncb AS (\n  SELECT missed.call_date, ob.disposition\n  FROM missed\n  JOIN calls.call_disposition ob\n    ON ob.service_id = missed.service_id\n    AND ob.customer = missed.customer\n    AND ob.call_date = missed.call_date\n    AND ob.call_type = 'OUTBOUND'\n)\nSELECT 'Missed Calls Attempted' AS metric,\n  SUM(CASE WHEN call_date = '${d}' THEN 1 ELSE 0 END) AS day_val,\n  SUM(CASE WHEN call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END) AS mtd_val\nFROM cb\nUNION ALL\nSELECT 'Missed Calls Answered',\n  SUM(CASE WHEN call_date = '${d}' AND disposition = 'Answer' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN call_date BETWEEN '${from}' AND '${to}' AND disposition = 'Answer' THEN 1 ELSE 0 END)\nFROM cb\nUNION ALL\nSELECT 'Missed Calls Not Answered',\n  SUM(CASE WHEN call_date = '${d}' AND disposition <> 'Answer' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN call_date BETWEEN '${from}' AND '${to}' AND disposition <> 'Answer' THEN 1 ELSE 0 END)\nFROM cb;`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1696,
+        1072
+      ],
+      "id": "870544f3-6302-4417-9b0d-c4b0fbeb1dbd",
+      "name": "Build Query A3"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -1504,
+        1072
+      ],
+      "id": "f4d5b9c4-dc3f-424e-a28d-83ebe1806702",
+      "name": "Exec Query A3",
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates1').first().json.day, from = $('Compute Dates1').first().json.mtdFrom, to = $('Compute Dates1').first().json.mtdTo;\nconst query = `\nSELECT COALESCE(cd.ivr, '(blank / IVR Missed)') AS ivr_label,\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END) AS day_val,\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END) AS mtd_val\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type = 'INBOUND'\nGROUP BY cd.ivr;`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1296,
+        1072
+      ],
+      "id": "a92065b5-0e24-49e3-8eb5-395c60cac704",
+      "name": "Build Query B1"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -1104,
+        1072
+      ],
+      "id": "46f68957-01a0-4980-a3f2-6bcded474669",
+      "name": "Exec Query B1",
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates1').first().json.day, from = $('Compute Dates1').first().json.mtdFrom, to = $('Compute Dates1').first().json.mtdTo;\nconst query = `\nSELECT\n  ivr_types.ivr_label AS ivr_label,\n  COALESCE(COUNT(CASE WHEN cd.call_date = '${d}' THEN 1 END), 0) AS day_total,\n  COALESCE(SUM(CASE WHEN cd.call_date = '${d}' AND cd.disposition = 'Answer' THEN 1 ELSE 0 END), 0) AS day_answered,\n  COALESCE(SUM(CASE WHEN cd.call_date = '${d}' AND cd.disposition <> 'Answer' THEN 1 ELSE 0 END), 0) AS day_missed,\n  COALESCE(COUNT(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 END), 0) AS mtd_total,\n  COALESCE(SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' AND cd.disposition = 'Answer' THEN 1 ELSE 0 END), 0) AS mtd_answered,\n  COALESCE(SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' AND cd.disposition <> 'Answer' THEN 1 ELSE 0 END), 0) AS mtd_missed\nFROM (\n  SELECT 'Appointement/Other' AS ivr_label\n  UNION ALL SELECT 'Emergency' UNION ALL SELECT 'Ambulance' UNION ALL SELECT 'Insurance'\n) ivr_types\nLEFT JOIN calls.call_disposition cd\n  ON cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type = 'INBOUND' AND cd.ivr = ivr_types.ivr_label\n  AND (\n    ivr_types.ivr_label <> 'Appointement/Other'\n    OR NOT EXISTS (\n      SELECT 1 FROM calls.process_shift_schedule ps\n      WHERE ps.service_id = cd.service_id\n        AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time\n        AND (ps.days_pattern = 'All days' OR DAYOFWEEK(cd.start_time) <> 1)\n    )\n  )\nGROUP BY ivr_types.ivr_label\nORDER BY ivr_types.ivr_label;`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -896,
+        1072
+      ],
+      "id": "c2596db1-3178-47ac-b380-d35f6db49d0e",
+      "name": "Build Query C1"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -704,
+        1072
+      ],
+      "id": "1f091b49-5cc4-47db-9246-788ea9f60188",
+      "name": "Exec Query C1",
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates1').first().json.day, from = $('Compute Dates1').first().json.mtdFrom, to = $('Compute Dates1').first().json.mtdTo;\n\n// Switched from the old VTiger-based CRM sync (crm_psri_mysql.json ->\n// calls.crm_daily_summary) to the in-house CRM's own table, psri.cases.\n// The VTiger sync had been silently losing agent coverage since ~2026-10-18\n// (departed agents' VTiger logins losing API access) and was undercounting\n// badly by Nov -- psri.cases is the complete, current source.\n//\n// channel = 'Web' rows are excluded: a workflow bug (fixed 2026-11-02)\n// created a throwaway duplicate \"New contact\" case for every real inbound\n// call (type_of_call='Enquiry', status='Open', summary starting \"New\n// contact -- \"). Each one's real case is already logged separately under\n// channel='Call' for the same contact, so excluding Web loses no real data.\n//\n// created is a UTC timestamp; +330 minutes shifts it to the IST calendar\n// day this report buckets by (matches Compute Dates' own IST logic).\nconst reasonCase = (label, callForValues) => {\n  const list = callForValues.map(v => `'${v.replace(/'/g, \"''\")}'`).join(',');\n  return `\nSELECT '${label}' AS reason,\n  SUM(CASE WHEN DATE(created + INTERVAL 330 MINUTE) = '${d}' AND REPLACE(TRIM(call_for), '/ ', '/') IN (${list}) THEN 1 ELSE 0 END) AS day_val,\n  SUM(CASE WHEN DATE(created + INTERVAL 330 MINUTE) BETWEEN '${from}' AND '${to}' AND REPLACE(TRIM(call_for), '/ ', '/') IN (${list}) THEN 1 ELSE 0 END) AS mtd_val\nFROM psri.cases\nWHERE channel != 'Web' AND DATE(created + INTERVAL 330 MINUTE) BETWEEN '${from}' AND '${to}'`;\n};\n\nconst query = [\n  reasonCase('Appointment', ['Appointment', 'Already taken appointment']),\n  reasonCase('Called By Mistake', ['Called By Mistake']),\n  reasonCase('Complaint/ Feedback', ['Complaint/Feedback']),\n  reasonCase('Concern Resolved', ['Concern Resolved']),\n  reasonCase('Emergency', ['Emergency']),\n  reasonCase('Enquiry or Transfer', ['Enquiry or Transfer']),\n  reasonCase('Inaudible or Call Disconnected', ['Inaudible or Call Disconnected']),\n  reasonCase('Unable to Connect', ['Unable to Connect']),\n  reasonCase('Consulted in Other Hospital', ['Consulted in Other Hospital']),\n  reasonCase('Language Barrier', ['Language Barrier']),\n].join('\\nUNION ALL\\n') + ';';\n\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -496,
+        1072
+      ],
+      "id": "0fc23fa2-a8ae-4016-ab51-927cdbe7b6ad",
+      "name": "Build Query D1"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -304,
+        1072
+      ],
+      "id": "e8262184-b174-409e-99c8-1dc3bfdca329",
+      "name": "Exec Query D1",
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Edit this to change who the report is addressed to.\nconst RECIPIENT_NAME = 'Vardan Sir';\n\nconst dates = $('Compute Dates1').first().json;\nconst a1 = $('Exec Query A').all().map(i => i.json);\nconst a2 = $('Exec Query A3').all().map(i => i.json);\nconst bRows = $('Exec Query B1').all().map(i => i.json);\nconst cRows = $('Exec Query C1').all().map(i => i.json);\nconst dRows = $('Exec Query D1').all().map(i => i.json);\nconst leads = $('Exec Query E').first()?.json || {};\nconst noShow = $('Exec Query F').first()?.json || {};\nconst obFollow = $('Exec Query G').first()?.json || {};\nconst highValue = $('Exec Query H').first()?.json || {};\nfunction num(v) { return Number(v) || 0; }\n\nconst m = {};\nfor (const r of [...a1, ...a2]) m[r.metric] = { day: Number(r.day_val) || 0, mtd: Number(r.mtd_val) || 0 };\nfunction get(name) { return m[name] || { day: 0, mtd: 0 }; }\n\nconst callsHandled = {\n  day: get('Inbound Answered (CC) IVR=1').day + get('Outbound Dialed').day,\n  mtd: get('Inbound Answered (CC) IVR=1').mtd + get('Outbound Dialed').mtd\n};\n\nconst ivrByLabel = {};\nfor (const r of bRows) ivrByLabel[r.ivr_label] = { day: Number(r.day_val) || 0, mtd: Number(r.mtd_val) || 0 };\n\nconst ivrBif = {};\nfor (const r of cRows) {\n  ivrBif[r.ivr_label] = {\n    dayTotal: Number(r.day_total) || 0, dayAnswered: Number(r.day_answered) || 0, dayMissed: Number(r.day_missed) || 0,\n    mtdTotal: Number(r.mtd_total) || 0, mtdAnswered: Number(r.mtd_answered) || 0, mtdMissed: Number(r.mtd_missed) || 0\n  };\n}\nfunction pct(num, den) { return den > 0 ? Math.round((num / den) * 100) + '%' : '-'; }\nfunction nf(n) { return (Number(n) || 0).toLocaleString('en-IN'); }\n\nconst CATEGORY_COLOR = '#7B3F1D';\nconst SECTION_COLOR = '#2F3B4C';\nconst HEADER_COLOR = '#1F2A36';\nconst ALT_ROW = '#DCE6F0';\nconst GOLD = '#C8930A';\n\nconst cellBase = 'padding:5px 10px;border:1px solid #bbb;font-family:Arial,sans-serif;font-size:12px;';\nlet rowIdx = 0;\nfunction dataRow(label, day, mtd, opts) {\n  opts = opts || {};\n  rowIdx++;\n  const bg = opts.bg || (rowIdx % 2 === 0 ? ALT_ROW : '#ffffff');\n  const labelStyle = cellBase + 'background:' + bg + ';' + (opts.indent ? 'padding-left:28px;font-style:italic;' : '') + (opts.bold ? 'font-weight:bold;' : '');\n  const numStyle = cellBase + 'background:' + bg + ';text-align:right;';\n  return '<tr><td style=\"' + labelStyle + '\">' + label + '</td><td style=\"' + numStyle + '\">' + (mtd === '' ? '-' : nf(mtd)) + '</td><td style=\"' + numStyle + '\">' + (day === '' ? '-' : nf(day)) + '</td></tr>';\n}\nfunction sectionHeader(label) {\n  return '<tr><td style=\"' + cellBase + 'background:' + SECTION_COLOR + ';color:#fff;font-weight:bold;\">' + label + '</td><td style=\"' + cellBase + 'background:' + SECTION_COLOR + ';color:#fff;text-align:right;\">-</td><td style=\"' + cellBase + 'background:' + SECTION_COLOR + ';color:#fff;text-align:right;\"></td></tr>';\n}\nfunction blankRow() {\n  return '<tr><td style=\"' + cellBase + 'background:#fff;\" colspan=\"3\">&nbsp;</td></tr>';\n}\nfunction categoryCell(label, rowspan) {\n  return '<td rowspan=\"' + rowspan + '\" style=\"' + cellBase + 'background:' + CATEGORY_COLOR + ';color:#fff;font-weight:bold;text-align:center;vertical-align:middle;\">' + label + '</td>';\n}\nfunction pctRow(label, dayPct, mtdPct) {\n  rowIdx++;\n  const bg = rowIdx % 2 === 0 ? ALT_ROW : '#ffffff';\n  const labelStyle = cellBase + 'background:' + bg + ';font-weight:bold;';\n  const numStyle = cellBase + 'background:' + bg + ';text-align:right;font-weight:bold;';\n  return '<tr><td style=\"' + labelStyle + '\">' + label + '</td><td style=\"' + numStyle + '\">' + mtdPct + '</td><td style=\"' + numStyle + '\">' + dayPct + '</td></tr>';\n}\nfunction tableHeader(label) {\n  return '<tr><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;\">' + label + '</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;\">Parameter</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">MTD</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">' + dates.dayLabel + '</td></tr>';\n}\n\nconst ivrOrder = [\n  ['Appointement/Other', 'IVR Pressed as 1 - Appointments'],\n  ['Emergency', 'IVR Pressed as 2 - Emergency'],\n  ['Ambulance', 'IVR Pressed as 3 - Ambulance'],\n  ['Insurance', 'IVR Pressed as 4 - Insurance'],\n];\nconst hitsTotalDay = ivrOrder.reduce((s, [k]) => s + (ivrByLabel[k] ? ivrByLabel[k].day : 0), 0) + (ivrByLabel['(blank / IVR Missed)'] ? ivrByLabel['(blank / IVR Missed)'].day : 0);\nconst hitsTotalMtd = ivrOrder.reduce((s, [k]) => s + (ivrByLabel[k] ? ivrByLabel[k].mtd : 0), 0) + (ivrByLabel['(blank / IVR Missed)'] ? ivrByLabel['(blank / IVR Missed)'].mtd : 0);\nconst missedIvr = ivrByLabel['(blank / IVR Missed)'] || { day: 0, mtd: 0 };\n\nlet html = '';\nhtml += '<p style=\"font-family:Arial,sans-serif;font-size:13px;\">Dear ' + RECIPIENT_NAME + ',<br><br>I am sharing the below daily report of the Call Centre of ' + dates.dayLabel + '.</p>';\nhtml += '<table style=\"border-collapse:collapse;width:100%;max-width:780px;\">';\nhtml += '<tr><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;\">Call Matrix</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;\">Parameter</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">MTD</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">' + dates.dayLabel + '</td></tr>';\n\n// ── CALL MATRIX block ──\nlet callMatrixRows = '';\ncallMatrixRows += sectionHeader('Total Calls');\ncallMatrixRows += dataRow('Overall Calls (Total)', get('Total Calls (Overall)').day, get('Total Calls (Overall)').mtd);\ncallMatrixRows += dataRow('During Working Hours', get('Total Calls (Working Hours)').day, get('Total Calls (Working Hours)').mtd);\ncallMatrixRows += dataRow('During Non-Working Hours', get('Total Calls (Non-Working Hours)').day, get('Total Calls (Non-Working Hours)').mtd);\ncallMatrixRows += sectionHeader('Total Calls Handled by CC (During Working Hours)');\ncallMatrixRows += dataRow('Calls Handled by CC (Inb Answered+Outbound Dialled)', callsHandled.day, callsHandled.mtd);\ncallMatrixRows += dataRow('Inbound Answered calls (CC) Where IVR pressed is 1', get('Inbound Answered (CC) IVR=1').day, get('Inbound Answered (CC) IVR=1').mtd);\ncallMatrixRows += dataRow('Outbound Dialed', get('Outbound Dialed').day, get('Outbound Dialed').mtd);\ncallMatrixRows += dataRow('Missed Calls  (CC) Where IVR pressed is 1', get('Missed Calls (CC) IVR=1').day, get('Missed Calls (CC) IVR=1').mtd);\ncallMatrixRows += dataRow('Total Missed Calls from 30611700 (CC) Where IVR pressed is 1', get('Missed from 30611700 (CC) IVR=1').day, get('Missed from 30611700 (CC) IVR=1').mtd);\ncallMatrixRows += sectionHeader('Call back on Missed Calls');\ncallMatrixRows += dataRow('Missed Calls  (Over All)', get('Missed Calls (Over All)').day, get('Missed Calls (Over All)').mtd);\ncallMatrixRows += dataRow('Missed Calls Attempted (Working and Non Working Hours)', get('Missed Calls Attempted').day, get('Missed Calls Attempted').mtd);\ncallMatrixRows += dataRow('Answered', get('Missed Calls Answered').day, get('Missed Calls Answered').mtd);\ncallMatrixRows += dataRow('Not Answered', get('Missed Calls Not Answered').day, get('Missed Calls Not Answered').mtd);\ncallMatrixRows += sectionHeader('INBOUND Call Hits - IVR Bifurcation');\ncallMatrixRows += dataRow('IVR Call Hits', hitsTotalDay, hitsTotalMtd, { indent: true });\nfor (const [key, label] of ivrOrder) {\n  const v = ivrByLabel[key] || { day: 0, mtd: 0 };\n  callMatrixRows += dataRow(label, v.day, v.mtd, { indent: true });\n}\ncallMatrixRows += dataRow('IVR Missed', missedIvr.day, missedIvr.mtd, { indent: true });\n\nconst callMatrixRowCount = (callMatrixRows.match(/<tr>/g) || []).length;\nconst callMatrixLines = callMatrixRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += callMatrixLines[0].replace('<tr>', '<tr>' + categoryCell('Call Matrix', callMatrixRowCount));\nfor (let i = 1; i < callMatrixLines.length; i++) html += callMatrixLines[i];\n\nhtml += blankRow();\n\n// ── TICKETS block ──\nlet ticketRows = '';\nticketRows += sectionHeader('Reasons for Call');\nfor (const r of dRows) {\n  ticketRows += dataRow(r.reason, Number(r.day_val) || 0, Number(r.mtd_val) || 0);\n}\nconst ticketRowCount = (ticketRows.match(/<tr>/g) || []).length;\nconst ticketLines = ticketRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += ticketLines[0].replace('<tr>', '<tr>' + categoryCell('Tickets', ticketRowCount));\nfor (let i = 1; i < ticketLines.length; i++) html += ticketLines[i];\n\nhtml += blankRow();\n\n// ── IVR block (IVR Bifurcation Calls, with nested Answered/Missed) ──\nconst ivrBifLabels = [\n  ['Appointement/Other', 'IVR Pressed as 1 - Appointments (Non-working hours)'],\n  ['Emergency', 'IVR Pressed as 2 - Emergency'],\n  ['Ambulance', 'IVR Pressed as 3 - Ambulance'],\n  ['Insurance', 'IVR Pressed as 4 - Insurance'],\n];\nlet ivrRows = '';\nivrRows += sectionHeader('IVR Bifurcation Calls');\nfor (const [key, label] of ivrBifLabels) {\n  const v = ivrBif[key] || { dayTotal:0, dayAnswered:0, dayMissed:0, mtdTotal:0, mtdAnswered:0, mtdMissed:0 };\n  ivrRows += dataRow(label, v.dayTotal, v.mtdTotal, { bold: true });\n  ivrRows += dataRow('Answered', v.dayAnswered, v.mtdAnswered, { indent: true });\n  ivrRows += dataRow('Missed', v.dayMissed, v.mtdMissed, { indent: true });\n}\nconst ivrRowCount = (ivrRows.match(/<tr>/g) || []).length;\nconst ivrLines = ivrRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += ivrLines[0].replace('<tr>', '<tr>' + categoryCell('IVR', ivrRowCount));\nfor (let i = 1; i < ivrLines.length; i++) html += ivrLines[i];\n\nhtml += '</table>';\n\n// ── MTD Answered % mini-table (moved up here, ahead of the outbound activity sections) ──\nconst monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];\nconst [mtdYear, mtdMonthNum] = dates.mtdFrom.split('-');\nconst mtdMonthLabel = monthNames[Number(mtdMonthNum) - 1] + \"'\" + mtdYear.slice(-2);\n\nhtml += '<br><table style=\"border-collapse:collapse;width:100%;max-width:420px;\">';\nhtml += '<tr><td colspan=\"2\" style=\"' + cellBase + 'background:' + GOLD + ';color:#fff;font-weight:bold;text-align:center;\">MTD ' + mtdMonthLabel + ' Answered %- IVR Wise</td></tr>';\nhtml += '<tr><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;\">IVR</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">Answered %</td></tr>';\nlet pctRowIdx = 0;\nfor (const [key, label] of ivrBifLabels) {\n  const v = ivrBif[key] || { mtdTotal:0, mtdAnswered:0 };\n  pctRowIdx++;\n  const bg = pctRowIdx % 2 === 0 ? ALT_ROW : '#ffffff';\n  html += '<tr><td style=\"' + cellBase + 'background:' + bg + ';font-style:italic;\">' + label + '</td><td style=\"' + cellBase + 'background:' + bg + ';text-align:right;\">' + pct(v.mtdAnswered, v.mtdTotal) + '</td></tr>';\n}\nhtml += '</table>';\n\n// ── Second table: outbound activity sections ──\nhtml += '<br><table style=\"border-collapse:collapse;width:100%;max-width:780px;\">';\n\n// ── LEADS block ──\nhtml += tableHeader('Leads Management');\nlet leadsRows = '';\nleadsRows += dataRow('Total Leads', num(leads.total_count), num(leads.total_count_mtd), { bold: true });\nleadsRows += dataRow('Connected', num(leads.connected_count), num(leads.connected_count_mtd));\nleadsRows += dataRow('(Booked+Visited)', num(leads.booked_visited_count), num(leads.booked_visited_count_mtd));\nleadsRows += pctRow('(Booked+Visited)%', pct(num(leads.booked_visited_count), num(leads.connected_count)), pct(num(leads.booked_visited_count_mtd), num(leads.connected_count_mtd)));\nconst leadsRowCount = (leadsRows.match(/<tr>/g) || []).length;\nconst leadsLines = leadsRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += leadsLines[0].replace('<tr>', '<tr>' + categoryCell('Leads Management', leadsRowCount));\nfor (let i = 1; i < leadsLines.length; i++) html += leadsLines[i];\n\nhtml += blankRow();\n\n// ── NO SHOW block ──\nhtml += tableHeader('No Show');\nlet noShowRows = '';\nnoShowRows += dataRow('Total No Show', num(noShow.total_count), num(noShow.total_count_mtd), { bold: true });\nnoShowRows += dataRow('Connected', num(noShow.connected_count), num(noShow.connected_count_mtd));\nnoShowRows += dataRow('Already Visited', num(noShow.already_visited_count), num(noShow.already_visited_count_mtd));\nnoShowRows += dataRow('Appointment Reschedule + Appointment Already Reschedule', num(noShow.rescheduled_count), num(noShow.rescheduled_count_mtd));\nnoShowRows += pctRow(\n  '(Appt Resche+Appt Already Resche) %',\n  pct(num(noShow.already_visited_count) + num(noShow.rescheduled_count), num(noShow.connected_count)),\n  pct(num(noShow.already_visited_count_mtd) + num(noShow.rescheduled_count_mtd), num(noShow.connected_count_mtd))\n);\nconst noShowRowCount = (noShowRows.match(/<tr>/g) || []).length;\nconst noShowLines = noShowRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += noShowLines[0].replace('<tr>', '<tr>' + categoryCell('No Show', noShowRowCount));\nfor (let i = 1; i < noShowLines.length; i++) html += noShowLines[i];\n\nhtml += blankRow();\n\n// ── OB FOLLOW UPS ON IB CALLS block ──\nhtml += tableHeader('OB Follow ups on IB Calls');\nlet obRows = '';\nobRows += dataRow('Total', num(obFollow.total_count), num(obFollow.total_count_mtd), { bold: true });\nobRows += dataRow('Connected', num(obFollow.connected_count), num(obFollow.connected_count_mtd));\nobRows += dataRow('Booked+Already Visited', num(obFollow.booked_already_visited_count), num(obFollow.booked_already_visited_count_mtd));\nobRows += pctRow(\n  '(Booked+Already Visited) %',\n  pct(num(obFollow.booked_already_visited_count), num(obFollow.connected_count)),\n  pct(num(obFollow.booked_already_visited_count_mtd), num(obFollow.connected_count_mtd))\n);\nconst obRowCount = (obRows.match(/<tr>/g) || []).length;\nconst obLines = obRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += obLines[0].replace('<tr>', '<tr>' + categoryCell('OB Follow ups on IB Calls', obRowCount));\nfor (let i = 1; i < obLines.length; i++) html += obLines[i];\n\nhtml += '</table>';\n\n// ── High Value mini-table (own column layout: MTD Unique | Day Unique | Day Duplicate) ──\nconst hvRows = [\n  ['Total', num(highValue.day_total_unique), num(highValue.day_total_duplicate), num(highValue.mtd_total_unique)],\n  ['Day Care Procedure', num(highValue.day_dc_unique), num(highValue.day_dc_duplicate), num(highValue.mtd_dc_unique)],\n  ['Surgery Related', num(highValue.day_surg_unique), num(highValue.day_surg_duplicate), num(highValue.mtd_surg_unique)],\n  ['Transplant Program', num(highValue.day_trans_unique), num(highValue.day_trans_duplicate), num(highValue.mtd_trans_unique)],\n  ['Dialysis', num(highValue.day_dial_unique), num(highValue.day_dial_duplicate), num(highValue.mtd_dial_unique)],\n];\nhtml += '<br><table style=\"border-collapse:collapse;width:100%;max-width:560px;\">';\nhtml += '<tr><td style=\"' + cellBase + 'background:' + GOLD + ';color:#fff;font-weight:bold;\">High Value</td><td style=\"' + cellBase + 'background:' + GOLD + ';color:#fff;font-weight:bold;text-align:right;\">MTD(Unique)</td><td colspan=\"2\" style=\"' + cellBase + 'background:' + GOLD + ';color:#fff;font-weight:bold;text-align:center;\">' + dates.dayLabel + '</td></tr>';\nhtml += '<tr><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;\"></td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;\"></td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">Unique</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">Duplicate</td></tr>';\nlet hvRowIdx = 0;\nfor (const [label, dayUnique, dayDuplicate, mtdUnique] of hvRows) {\n  hvRowIdx++;\n  const bg = hvRowIdx % 2 === 0 ? ALT_ROW : '#ffffff';\n  html += '<tr><td style=\"' + cellBase + 'background:' + bg + (label === 'Total' ? ';font-weight:bold;' : '') + '\">' + label + '</td><td style=\"' + cellBase + 'background:' + bg + ';text-align:right;\">' + nf(mtdUnique) + '</td><td style=\"' + cellBase + 'background:' + bg + ';text-align:right;\">' + nf(dayUnique) + '</td><td style=\"' + cellBase + 'background:' + bg + ';text-align:right;\">' + nf(dayDuplicate) + '</td></tr>';\n}\nhtml += '</table>';\n\nreturn [{ json: { html, subject: 'PSRI Call Center Daily Report ' + dates.dayLabel + ' (Auto)' } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1584
+      ],
+      "id": "366f836b-255c-4dcc-bbd5-344dd11a4c29",
+      "name": "Build Email HTML1"
+    },
+    {
+      "parameters": {
+        "sendTo": "inder@openmind.in",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.html }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        208,
+        1584
+      ],
+      "id": "51301504-345f-4a68-bfe1-b3837f93d9bd",
+      "name": "Send Gmail1",
+      "webhookId": "2cb73942-cc6d-43e9-ab3b-e5b7ad67b663",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "IjT0XqiD4hWI7zh2",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 10
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -2384,
+        -592
+      ],
+      "id": "f52445b2-26eb-4260-a1cf-82ceb76644bf",
+      "name": "Daily at 10am"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Set this to a specific 'YYYY-MM-DD' date to regenerate/backfill that day's\n// report (MTD runs from the 1st of that date's month through that date).\n// Leave blank for the normal scheduled run, which reports on yesterday (IST).\nconst MANUAL_DATE_OVERRIDE = '';\n\nconst pad = n => String(n).padStart(2, '0');\nlet yesterdayIst;\nif (MANUAL_DATE_OVERRIDE) {\n  const [y, m, dd] = MANUAL_DATE_OVERRIDE.split('-').map(Number);\n  yesterdayIst = new Date(Date.UTC(y, m - 1, dd));\n} else {\n  const now = new Date();\n  const istOffset = 5.5 * 3600000;\n  const nowIst = new Date(now.getTime() + istOffset);\n  const todayIst = new Date(Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth(), nowIst.getUTCDate()));\n  yesterdayIst = new Date(todayIst.getTime() - 86400000);\n}\n\nconst day = yesterdayIst.getUTCFullYear() + '-' + pad(yesterdayIst.getUTCMonth() + 1) + '-' + pad(yesterdayIst.getUTCDate());\nconst mtdFrom = yesterdayIst.getUTCFullYear() + '-' + pad(yesterdayIst.getUTCMonth() + 1) + '-01';\nconst mtdTo = day;\nfunction ordinal(n) {\n  const s = ['th', 'st', 'nd', 'rd'];\n  const v = n % 100;\n  return n + (s[(v - 20) % 10] || s[v] || s[0]);\n}\nconst dateNum = yesterdayIst.getUTCDate();\nconst monthAbbr = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][yesterdayIst.getUTCMonth()];\nconst yearShort = String(yesterdayIst.getUTCFullYear()).slice(-2);\nconst dayLabel = ordinal(dateNum) + ' ' + monthAbbr + \"'\" + yearShort;\nreturn [{ json: { day, mtdFrom, mtdTo, dayLabel } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2176,
+        -592
+      ],
+      "id": "ef53a115-4172-471e-a3ff-cc1d09d480d6",
+      "name": "Compute Dates"
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates').first().json.day, from = $('Compute Dates').first().json.mtdFrom, to = $('Compute Dates').first().json.mtdTo;\nconst query = `\nSELECT 'Total Calls (Overall)' AS metric,\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END) AS day_val,\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END) AS mtd_val\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n\nUNION ALL\nSELECT 'Total Calls (Working Hours)',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n\nUNION ALL\nSELECT 'Total Calls (Non-Working Hours)',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND NOT EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n\nUNION ALL\nSELECT 'Inbound Answered (CC) IVR=1',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition='Answer' AND cd.ivr='Appointement/Other'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n\nUNION ALL\nSELECT 'Outbound Dialed',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='OUTBOUND'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n\nUNION ALL\nSELECT 'Missed Calls (CC) IVR=1',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.ivr='Appointement/Other' AND cd.customer <> '1130611700'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n  AND NOT EXISTS (SELECT 1 FROM calls.call_disposition cd2 WHERE cd2.service_id=cd.service_id AND cd2.customer=cd.customer AND cd2.call_date=cd.call_date AND cd2.disposition='Answer' AND cd2.id<>cd.id AND cd2.call_type='INBOUND')\n\nUNION ALL\nSELECT 'Missed from 30611700 (CC) IVR=1',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.ivr='Appointement/Other' AND cd.customer='1130611700'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n\nUNION ALL\nSELECT 'Missed Calls (Over All)',\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END)\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.customer<>'1130611700'\n  AND NOT EXISTS (SELECT 1 FROM calls.call_disposition cd2 WHERE cd2.service_id=cd.service_id AND cd2.customer=cd.customer AND cd2.call_date=cd.call_date AND cd2.disposition='Answer' AND cd2.id<>cd.id AND cd2.call_type='INBOUND');`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1984,
+        -800
+      ],
+      "id": "2f0ef6bc-cd17-4853-8dc2-37c542ded0f8",
+      "name": "Build Query A1"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -1776,
+        -800
+      ],
+      "id": "6bb6539a-b3eb-4a80-9119-b961252eb441",
+      "name": "Exec Query A1",
+      "credentials": {
+        "mySql": {
+          "id": "v5Gyk2FFP40d6pvi",
+          "name": "PSRI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates').first().json.day, from = $('Compute Dates').first().json.mtdFrom, to = $('Compute Dates').first().json.mtdTo;\nconst query = `\nWITH missed AS (\n  SELECT DISTINCT cd.call_date, cd.customer, cd.service_id\n  FROM calls.call_disposition cd\n  WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n    AND cd.call_type = 'INBOUND'\n    AND cd.disposition IN ('Agent Missed','IVR Missed','Queue Missed','Service Missed')\n),\ncb AS (\n  SELECT missed.call_date, ob.disposition\n  FROM missed\n  JOIN calls.call_disposition ob\n    ON ob.service_id = missed.service_id\n    AND ob.customer = missed.customer\n    AND ob.call_date = missed.call_date\n    AND ob.call_type = 'OUTBOUND'\n)\nSELECT 'Missed Calls Attempted' AS metric,\n  SUM(CASE WHEN call_date = '${d}' THEN 1 ELSE 0 END) AS day_val,\n  SUM(CASE WHEN call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END) AS mtd_val\nFROM cb\nUNION ALL\nSELECT 'Missed Calls Answered',\n  SUM(CASE WHEN call_date = '${d}' AND disposition = 'Answer' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN call_date BETWEEN '${from}' AND '${to}' AND disposition = 'Answer' THEN 1 ELSE 0 END)\nFROM cb\nUNION ALL\nSELECT 'Missed Calls Not Answered',\n  SUM(CASE WHEN call_date = '${d}' AND disposition <> 'Answer' THEN 1 ELSE 0 END),\n  SUM(CASE WHEN call_date BETWEEN '${from}' AND '${to}' AND disposition <> 'Answer' THEN 1 ELSE 0 END)\nFROM cb;`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1584,
+        -800
+      ],
+      "id": "f404bf1a-3ec5-4e6e-9239-1fdd5cc8262a",
+      "name": "Build Query A2"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -1376,
+        -800
+      ],
+      "id": "7bf3c081-704f-4c64-84a6-2556d6f6b49f",
+      "name": "Exec Query A2",
+      "credentials": {
+        "mySql": {
+          "id": "v5Gyk2FFP40d6pvi",
+          "name": "PSRI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates').first().json.day, from = $('Compute Dates').first().json.mtdFrom, to = $('Compute Dates').first().json.mtdTo;\nconst query = `\nSELECT COALESCE(cd.ivr, '(blank / IVR Missed)') AS ivr_label,\n  SUM(CASE WHEN cd.call_date = '${d}' THEN 1 ELSE 0 END) AS day_val,\n  SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 ELSE 0 END) AS mtd_val\nFROM calls.call_disposition cd\nWHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type = 'INBOUND'\nGROUP BY cd.ivr;`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1184,
+        -800
+      ],
+      "id": "a961e514-3e7a-4e3a-8965-4df6eaff2c4a",
+      "name": "Build Query B"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -976,
+        -800
+      ],
+      "id": "546c5fcc-ea4b-4eb3-8088-5e0d89b127dd",
+      "name": "Exec Query B",
+      "credentials": {
+        "mySql": {
+          "id": "v5Gyk2FFP40d6pvi",
+          "name": "PSRI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates').first().json.day, from = $('Compute Dates').first().json.mtdFrom, to = $('Compute Dates').first().json.mtdTo;\nconst query = `\nSELECT\n  ivr_types.ivr_label AS ivr_label,\n  COALESCE(COUNT(CASE WHEN cd.call_date = '${d}' THEN 1 END), 0) AS day_total,\n  COALESCE(SUM(CASE WHEN cd.call_date = '${d}' AND cd.disposition = 'Answer' THEN 1 ELSE 0 END), 0) AS day_answered,\n  COALESCE(SUM(CASE WHEN cd.call_date = '${d}' AND cd.disposition <> 'Answer' THEN 1 ELSE 0 END), 0) AS day_missed,\n  COALESCE(COUNT(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' THEN 1 END), 0) AS mtd_total,\n  COALESCE(SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' AND cd.disposition = 'Answer' THEN 1 ELSE 0 END), 0) AS mtd_answered,\n  COALESCE(SUM(CASE WHEN cd.call_date BETWEEN '${from}' AND '${to}' AND cd.disposition <> 'Answer' THEN 1 ELSE 0 END), 0) AS mtd_missed\nFROM (\n  SELECT 'Appointement/Other' AS ivr_label\n  UNION ALL SELECT 'Emergency' UNION ALL SELECT 'Ambulance' UNION ALL SELECT 'Insurance'\n) ivr_types\nLEFT JOIN calls.call_disposition cd\n  ON cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type = 'INBOUND' AND cd.ivr = ivr_types.ivr_label\n  AND (\n    ivr_types.ivr_label <> 'Appointement/Other'\n    OR NOT EXISTS (\n      SELECT 1 FROM calls.process_shift_schedule ps\n      WHERE ps.service_id = cd.service_id\n        AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time\n        AND (ps.days_pattern = 'All days' OR DAYOFWEEK(cd.start_time) <> 1)\n    )\n  )\nGROUP BY ivr_types.ivr_label\nORDER BY ivr_types.ivr_label;`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -784,
+        -800
+      ],
+      "id": "957d8f8b-fc28-4ada-9e96-c598dcef2771",
+      "name": "Build Query C"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -576,
+        -800
+      ],
+      "id": "ff3682c5-c1e1-4f40-b973-4dbff20555e4",
+      "name": "Exec Query C",
+      "credentials": {
+        "mySql": {
+          "id": "v5Gyk2FFP40d6pvi",
+          "name": "PSRI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates').first().json.day, from = $('Compute Dates').first().json.mtdFrom, to = $('Compute Dates').first().json.mtdTo;\n\n// Switched from the old VTiger-based CRM sync (crm_psri_mysql.json ->\n// calls.crm_daily_summary) to the in-house CRM's own table, psri.cases.\n// The VTiger sync had been silently losing agent coverage since ~2026-10-18\n// (departed agents' VTiger logins losing API access) and was undercounting\n// badly by Nov -- psri.cases is the complete, current source.\n//\n// channel = 'Web' rows are excluded: a workflow bug (fixed 2026-11-02)\n// created a throwaway duplicate \"New contact\" case for every real inbound\n// call (type_of_call='Enquiry', status='Open', summary starting \"New\n// contact -- \"). Each one's real case is already logged separately under\n// channel='Call' for the same contact, so excluding Web loses no real data.\n//\n// created is a UTC timestamp; +330 minutes shifts it to the IST calendar\n// day this report buckets by (matches Compute Dates' own IST logic).\nconst reasonCase = (label, callForValues) => {\n  const list = callForValues.map(v => `'${v.replace(/'/g, \"''\")}'`).join(',');\n  return `\nSELECT '${label}' AS reason,\n  SUM(CASE WHEN DATE(created + INTERVAL 330 MINUTE) = '${d}' AND REPLACE(TRIM(call_for), '/ ', '/') IN (${list}) THEN 1 ELSE 0 END) AS day_val,\n  SUM(CASE WHEN DATE(created + INTERVAL 330 MINUTE) BETWEEN '${from}' AND '${to}' AND REPLACE(TRIM(call_for), '/ ', '/') IN (${list}) THEN 1 ELSE 0 END) AS mtd_val\nFROM psri.cases\nWHERE channel != 'Web' AND DATE(created + INTERVAL 330 MINUTE) BETWEEN '${from}' AND '${to}'`;\n};\n\nconst query = [\n  reasonCase('Appointment', ['Appointment', 'Already taken appointment']),\n  reasonCase('Called By Mistake', ['Called By Mistake']),\n  reasonCase('Complaint/ Feedback', ['Complaint/Feedback']),\n  reasonCase('Concern Resolved', ['Concern Resolved']),\n  reasonCase('Emergency', ['Emergency']),\n  reasonCase('Enquiry or Transfer', ['Enquiry or Transfer']),\n  reasonCase('Inaudible or Call Disconnected', ['Inaudible or Call Disconnected']),\n  reasonCase('Unable to Connect', ['Unable to Connect']),\n  reasonCase('Consulted in Other Hospital', ['Consulted in Other Hospital']),\n  reasonCase('Language Barrier', ['Language Barrier']),\n].join('\\nUNION ALL\\n') + ';';\n\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -384,
+        -800
+      ],
+      "id": "815e06ba-c9de-4cd1-8b90-be1a467afb61",
+      "name": "Build Query D"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -176,
+        -800
+      ],
+      "id": "075f10cd-d5d9-4cb6-ad7c-4cd7abbfa75a",
+      "name": "Exec Query D",
+      "credentials": {
+        "mySql": {
+          "id": "v5Gyk2FFP40d6pvi",
+          "name": "PSRI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Edit this to change who the report is addressed to.\nconst RECIPIENT_NAME = 'Vardan Sir';\n\nconst dates = $('Compute Dates').first().json;\nconst a1 = $('Exec Query A1').all().map(i => i.json);\nconst a2 = $('Exec Query A2').all().map(i => i.json);\nconst bRows = $('Exec Query B').all().map(i => i.json);\nconst cRows = $('Exec Query C').all().map(i => i.json);\nconst dRows = $('Exec Query D').all().map(i => i.json);\nconst leads = $('Exec Query E1').first()?.json || {};\nconst noShow = $('Exec Query F1').first()?.json || {};\nconst obFollow = $('Exec Query G1').first()?.json || {};\nconst highValue = $('Exec Query H1').first()?.json || {};\nfunction num(v) { return Number(v) || 0; }\n\nconst m = {};\nfor (const r of [...a1, ...a2]) m[r.metric] = { day: Number(r.day_val) || 0, mtd: Number(r.mtd_val) || 0 };\nfunction get(name) { return m[name] || { day: 0, mtd: 0 }; }\n\nconst callsHandled = {\n  day: get('Inbound Answered (CC) IVR=1').day + get('Outbound Dialed').day,\n  mtd: get('Inbound Answered (CC) IVR=1').mtd + get('Outbound Dialed').mtd\n};\n\nconst ivrByLabel = {};\nfor (const r of bRows) ivrByLabel[r.ivr_label] = { day: Number(r.day_val) || 0, mtd: Number(r.mtd_val) || 0 };\n\nconst ivrBif = {};\nfor (const r of cRows) {\n  ivrBif[r.ivr_label] = {\n    dayTotal: Number(r.day_total) || 0, dayAnswered: Number(r.day_answered) || 0, dayMissed: Number(r.day_missed) || 0,\n    mtdTotal: Number(r.mtd_total) || 0, mtdAnswered: Number(r.mtd_answered) || 0, mtdMissed: Number(r.mtd_missed) || 0\n  };\n}\nfunction pct(num, den) { return den > 0 ? Math.round((num / den) * 100) + '%' : '-'; }\nfunction nf(n) { return (Number(n) || 0).toLocaleString('en-IN'); }\n\nconst CATEGORY_COLOR = '#7B3F1D';\nconst SECTION_COLOR = '#2F3B4C';\nconst HEADER_COLOR = '#1F2A36';\nconst ALT_ROW = '#DCE6F0';\nconst GOLD = '#C8930A';\n\nconst cellBase = 'padding:5px 10px;border:1px solid #bbb;font-family:Arial,sans-serif;font-size:12px;';\nlet rowIdx = 0;\nfunction dataRow(label, day, mtd, opts) {\n  opts = opts || {};\n  rowIdx++;\n  const bg = opts.bg || (rowIdx % 2 === 0 ? ALT_ROW : '#ffffff');\n  const labelStyle = cellBase + 'background:' + bg + ';' + (opts.indent ? 'padding-left:28px;font-style:italic;' : '') + (opts.bold ? 'font-weight:bold;' : '');\n  const numStyle = cellBase + 'background:' + bg + ';text-align:right;';\n  return '<tr><td style=\"' + labelStyle + '\">' + label + '</td><td style=\"' + numStyle + '\">' + (mtd === '' ? '-' : nf(mtd)) + '</td><td style=\"' + numStyle + '\">' + (day === '' ? '-' : nf(day)) + '</td></tr>';\n}\nfunction sectionHeader(label) {\n  return '<tr><td style=\"' + cellBase + 'background:' + SECTION_COLOR + ';color:#fff;font-weight:bold;\">' + label + '</td><td style=\"' + cellBase + 'background:' + SECTION_COLOR + ';color:#fff;text-align:right;\">-</td><td style=\"' + cellBase + 'background:' + SECTION_COLOR + ';color:#fff;text-align:right;\"></td></tr>';\n}\nfunction blankRow() {\n  return '<tr><td style=\"' + cellBase + 'background:#fff;\" colspan=\"3\">&nbsp;</td></tr>';\n}\nfunction categoryCell(label, rowspan) {\n  return '<td rowspan=\"' + rowspan + '\" style=\"' + cellBase + 'background:' + CATEGORY_COLOR + ';color:#fff;font-weight:bold;text-align:center;vertical-align:middle;\">' + label + '</td>';\n}\nfunction pctRow(label, dayPct, mtdPct) {\n  rowIdx++;\n  const bg = rowIdx % 2 === 0 ? ALT_ROW : '#ffffff';\n  const labelStyle = cellBase + 'background:' + bg + ';font-weight:bold;';\n  const numStyle = cellBase + 'background:' + bg + ';text-align:right;font-weight:bold;';\n  return '<tr><td style=\"' + labelStyle + '\">' + label + '</td><td style=\"' + numStyle + '\">' + mtdPct + '</td><td style=\"' + numStyle + '\">' + dayPct + '</td></tr>';\n}\nfunction tableHeader(label) {\n  return '<tr><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;\">' + label + '</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;\">Parameter</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">MTD</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">' + dates.dayLabel + '</td></tr>';\n}\n\nconst ivrOrder = [\n  ['Appointement/Other', 'IVR Pressed as 1 - Appointments'],\n  ['Emergency', 'IVR Pressed as 2 - Emergency'],\n  ['Ambulance', 'IVR Pressed as 3 - Ambulance'],\n  ['Insurance', 'IVR Pressed as 4 - Insurance'],\n];\nconst hitsTotalDay = ivrOrder.reduce((s, [k]) => s + (ivrByLabel[k] ? ivrByLabel[k].day : 0), 0) + (ivrByLabel['(blank / IVR Missed)'] ? ivrByLabel['(blank / IVR Missed)'].day : 0);\nconst hitsTotalMtd = ivrOrder.reduce((s, [k]) => s + (ivrByLabel[k] ? ivrByLabel[k].mtd : 0), 0) + (ivrByLabel['(blank / IVR Missed)'] ? ivrByLabel['(blank / IVR Missed)'].mtd : 0);\nconst missedIvr = ivrByLabel['(blank / IVR Missed)'] || { day: 0, mtd: 0 };\n\nlet html = '';\nhtml += '<p style=\"font-family:Arial,sans-serif;font-size:13px;\">Dear ' + RECIPIENT_NAME + ',<br><br>I am sharing the below daily report of the Call Centre of ' + dates.dayLabel + '.</p>';\nhtml += '<table style=\"border-collapse:collapse;width:100%;max-width:780px;\">';\nhtml += '<tr><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;\">Call Matrix</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;\">Parameter</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">MTD</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">' + dates.dayLabel + '</td></tr>';\n\n// ── CALL MATRIX block ──\nlet callMatrixRows = '';\ncallMatrixRows += sectionHeader('Total Calls');\ncallMatrixRows += dataRow('Overall Calls (Total)', get('Total Calls (Overall)').day, get('Total Calls (Overall)').mtd);\ncallMatrixRows += dataRow('During Working Hours', get('Total Calls (Working Hours)').day, get('Total Calls (Working Hours)').mtd);\ncallMatrixRows += dataRow('During Non-Working Hours', get('Total Calls (Non-Working Hours)').day, get('Total Calls (Non-Working Hours)').mtd);\ncallMatrixRows += sectionHeader('Total Calls Handled by CC (During Working Hours)');\ncallMatrixRows += dataRow('Calls Handled by CC (Inb Answered+Outbound Dialled)', callsHandled.day, callsHandled.mtd);\ncallMatrixRows += dataRow('Inbound Answered calls (CC) Where IVR pressed is 1', get('Inbound Answered (CC) IVR=1').day, get('Inbound Answered (CC) IVR=1').mtd);\ncallMatrixRows += dataRow('Outbound Dialed', get('Outbound Dialed').day, get('Outbound Dialed').mtd);\ncallMatrixRows += dataRow('Missed Calls  (CC) Where IVR pressed is 1', get('Missed Calls (CC) IVR=1').day, get('Missed Calls (CC) IVR=1').mtd);\ncallMatrixRows += dataRow('Total Missed Calls from 30611700 (CC) Where IVR pressed is 1', get('Missed from 30611700 (CC) IVR=1').day, get('Missed from 30611700 (CC) IVR=1').mtd);\ncallMatrixRows += sectionHeader('Call back on Missed Calls');\ncallMatrixRows += dataRow('Missed Calls  (Over All)', get('Missed Calls (Over All)').day, get('Missed Calls (Over All)').mtd);\ncallMatrixRows += dataRow('Missed Calls Attempted (Working and Non Working Hours)', get('Missed Calls Attempted').day, get('Missed Calls Attempted').mtd);\ncallMatrixRows += dataRow('Answered', get('Missed Calls Answered').day, get('Missed Calls Answered').mtd);\ncallMatrixRows += dataRow('Not Answered', get('Missed Calls Not Answered').day, get('Missed Calls Not Answered').mtd);\ncallMatrixRows += sectionHeader('INBOUND Call Hits - IVR Bifurcation');\ncallMatrixRows += dataRow('IVR Call Hits', hitsTotalDay, hitsTotalMtd, { indent: true });\nfor (const [key, label] of ivrOrder) {\n  const v = ivrByLabel[key] || { day: 0, mtd: 0 };\n  callMatrixRows += dataRow(label, v.day, v.mtd, { indent: true });\n}\ncallMatrixRows += dataRow('IVR Missed', missedIvr.day, missedIvr.mtd, { indent: true });\n\nconst callMatrixRowCount = (callMatrixRows.match(/<tr>/g) || []).length;\nconst callMatrixLines = callMatrixRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += callMatrixLines[0].replace('<tr>', '<tr>' + categoryCell('Call Matrix', callMatrixRowCount));\nfor (let i = 1; i < callMatrixLines.length; i++) html += callMatrixLines[i];\n\nhtml += blankRow();\n\n// ── TICKETS block ──\nlet ticketRows = '';\nticketRows += sectionHeader('Reasons for Call');\nfor (const r of dRows) {\n  ticketRows += dataRow(r.reason, Number(r.day_val) || 0, Number(r.mtd_val) || 0);\n}\nconst ticketRowCount = (ticketRows.match(/<tr>/g) || []).length;\nconst ticketLines = ticketRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += ticketLines[0].replace('<tr>', '<tr>' + categoryCell('Tickets', ticketRowCount));\nfor (let i = 1; i < ticketLines.length; i++) html += ticketLines[i];\n\nhtml += blankRow();\n\n// ── IVR block (IVR Bifurcation Calls, with nested Answered/Missed) ──\nconst ivrBifLabels = [\n  ['Appointement/Other', 'IVR Pressed as 1 - Appointments (Non-working hours)'],\n  ['Emergency', 'IVR Pressed as 2 - Emergency'],\n  ['Ambulance', 'IVR Pressed as 3 - Ambulance'],\n  ['Insurance', 'IVR Pressed as 4 - Insurance'],\n];\nlet ivrRows = '';\nivrRows += sectionHeader('IVR Bifurcation Calls');\nfor (const [key, label] of ivrBifLabels) {\n  const v = ivrBif[key] || { dayTotal:0, dayAnswered:0, dayMissed:0, mtdTotal:0, mtdAnswered:0, mtdMissed:0 };\n  ivrRows += dataRow(label, v.dayTotal, v.mtdTotal, { bold: true });\n  ivrRows += dataRow('Answered', v.dayAnswered, v.mtdAnswered, { indent: true });\n  ivrRows += dataRow('Missed', v.dayMissed, v.mtdMissed, { indent: true });\n}\nconst ivrRowCount = (ivrRows.match(/<tr>/g) || []).length;\nconst ivrLines = ivrRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += ivrLines[0].replace('<tr>', '<tr>' + categoryCell('IVR', ivrRowCount));\nfor (let i = 1; i < ivrLines.length; i++) html += ivrLines[i];\n\nhtml += '</table>';\n\n// ── MTD Answered % mini-table (moved up here, ahead of the outbound activity sections) ──\nconst monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];\nconst [mtdYear, mtdMonthNum] = dates.mtdFrom.split('-');\nconst mtdMonthLabel = monthNames[Number(mtdMonthNum) - 1] + \"'\" + mtdYear.slice(-2);\n\nhtml += '<br><table style=\"border-collapse:collapse;width:100%;max-width:420px;\">';\nhtml += '<tr><td colspan=\"2\" style=\"' + cellBase + 'background:' + GOLD + ';color:#fff;font-weight:bold;text-align:center;\">MTD ' + mtdMonthLabel + ' Answered %- IVR Wise</td></tr>';\nhtml += '<tr><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;\">IVR</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">Answered %</td></tr>';\nlet pctRowIdx = 0;\nfor (const [key, label] of ivrBifLabels) {\n  const v = ivrBif[key] || { mtdTotal:0, mtdAnswered:0 };\n  pctRowIdx++;\n  const bg = pctRowIdx % 2 === 0 ? ALT_ROW : '#ffffff';\n  html += '<tr><td style=\"' + cellBase + 'background:' + bg + ';font-style:italic;\">' + label + '</td><td style=\"' + cellBase + 'background:' + bg + ';text-align:right;\">' + pct(v.mtdAnswered, v.mtdTotal) + '</td></tr>';\n}\nhtml += '</table>';\n\n// ── Second table: outbound activity sections ──\nhtml += '<br><table style=\"border-collapse:collapse;width:100%;max-width:780px;\">';\n\n// ── LEADS block ──\nhtml += tableHeader('Leads Management');\nlet leadsRows = '';\nleadsRows += dataRow('Total Leads', num(leads.total_count), num(leads.total_count_mtd), { bold: true });\nleadsRows += dataRow('Connected', num(leads.connected_count), num(leads.connected_count_mtd));\nleadsRows += dataRow('(Booked+Visited)', num(leads.booked_visited_count), num(leads.booked_visited_count_mtd));\nleadsRows += pctRow('(Booked+Visited)%', pct(num(leads.booked_visited_count), num(leads.connected_count)), pct(num(leads.booked_visited_count_mtd), num(leads.connected_count_mtd)));\nconst leadsRowCount = (leadsRows.match(/<tr>/g) || []).length;\nconst leadsLines = leadsRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += leadsLines[0].replace('<tr>', '<tr>' + categoryCell('Leads Management', leadsRowCount));\nfor (let i = 1; i < leadsLines.length; i++) html += leadsLines[i];\n\nhtml += blankRow();\n\n// ── NO SHOW block ──\nhtml += tableHeader('No Show');\nlet noShowRows = '';\nnoShowRows += dataRow('Total No Show', num(noShow.total_count), num(noShow.total_count_mtd), { bold: true });\nnoShowRows += dataRow('Connected', num(noShow.connected_count), num(noShow.connected_count_mtd));\nnoShowRows += dataRow('Already Visited', num(noShow.already_visited_count), num(noShow.already_visited_count_mtd));\nnoShowRows += dataRow('Appointment Reschedule + Appointment Already Reschedule', num(noShow.rescheduled_count), num(noShow.rescheduled_count_mtd));\nnoShowRows += pctRow(\n  '(Appt Resche+Appt Already Resche) %',\n  pct(num(noShow.already_visited_count) + num(noShow.rescheduled_count), num(noShow.connected_count)),\n  pct(num(noShow.already_visited_count_mtd) + num(noShow.rescheduled_count_mtd), num(noShow.connected_count_mtd))\n);\nconst noShowRowCount = (noShowRows.match(/<tr>/g) || []).length;\nconst noShowLines = noShowRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += noShowLines[0].replace('<tr>', '<tr>' + categoryCell('No Show', noShowRowCount));\nfor (let i = 1; i < noShowLines.length; i++) html += noShowLines[i];\n\nhtml += blankRow();\n\n// ── OB FOLLOW UPS ON IB CALLS block ──\nhtml += tableHeader('OB Follow ups on IB Calls');\nlet obRows = '';\nobRows += dataRow('Total', num(obFollow.total_count), num(obFollow.total_count_mtd), { bold: true });\nobRows += dataRow('Connected', num(obFollow.connected_count), num(obFollow.connected_count_mtd));\nobRows += dataRow('Booked+Already Visited', num(obFollow.booked_already_visited_count), num(obFollow.booked_already_visited_count_mtd));\nobRows += pctRow(\n  '(Booked+Already Visited) %',\n  pct(num(obFollow.booked_already_visited_count), num(obFollow.connected_count)),\n  pct(num(obFollow.booked_already_visited_count_mtd), num(obFollow.connected_count_mtd))\n);\nconst obRowCount = (obRows.match(/<tr>/g) || []).length;\nconst obLines = obRows.split('</tr>').filter(s => s.trim()).map(s => s + '</tr>');\nhtml += obLines[0].replace('<tr>', '<tr>' + categoryCell('OB Follow ups on IB Calls', obRowCount));\nfor (let i = 1; i < obLines.length; i++) html += obLines[i];\n\nhtml += '</table>';\n\n// ── High Value mini-table (own column layout: MTD Unique | Day Unique | Day Duplicate) ──\nconst hvRows = [\n  ['Total', num(highValue.day_total_unique), num(highValue.day_total_duplicate), num(highValue.mtd_total_unique)],\n  ['Day Care Procedure', num(highValue.day_dc_unique), num(highValue.day_dc_duplicate), num(highValue.mtd_dc_unique)],\n  ['Surgery Related', num(highValue.day_surg_unique), num(highValue.day_surg_duplicate), num(highValue.mtd_surg_unique)],\n  ['Transplant Program', num(highValue.day_trans_unique), num(highValue.day_trans_duplicate), num(highValue.mtd_trans_unique)],\n  ['Dialysis', num(highValue.day_dial_unique), num(highValue.day_dial_duplicate), num(highValue.mtd_dial_unique)],\n];\nhtml += '<br><table style=\"border-collapse:collapse;width:100%;max-width:560px;\">';\nhtml += '<tr><td style=\"' + cellBase + 'background:' + GOLD + ';color:#fff;font-weight:bold;\">High Value</td><td style=\"' + cellBase + 'background:' + GOLD + ';color:#fff;font-weight:bold;text-align:right;\">MTD(Unique)</td><td colspan=\"2\" style=\"' + cellBase + 'background:' + GOLD + ';color:#fff;font-weight:bold;text-align:center;\">' + dates.dayLabel + '</td></tr>';\nhtml += '<tr><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;\"></td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;\"></td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">Unique</td><td style=\"' + cellBase + 'background:' + HEADER_COLOR + ';color:#fff;font-weight:bold;text-align:right;\">Duplicate</td></tr>';\nlet hvRowIdx = 0;\nfor (const [label, dayUnique, dayDuplicate, mtdUnique] of hvRows) {\n  hvRowIdx++;\n  const bg = hvRowIdx % 2 === 0 ? ALT_ROW : '#ffffff';\n  html += '<tr><td style=\"' + cellBase + 'background:' + bg + (label === 'Total' ? ';font-weight:bold;' : '') + '\">' + label + '</td><td style=\"' + cellBase + 'background:' + bg + ';text-align:right;\">' + nf(mtdUnique) + '</td><td style=\"' + cellBase + 'background:' + bg + ';text-align:right;\">' + nf(dayUnique) + '</td><td style=\"' + cellBase + 'background:' + bg + ';text-align:right;\">' + nf(dayDuplicate) + '</td></tr>';\n}\nhtml += '</table>';\n\nreturn [{ json: { html, subject: 'PSRI Call Center Daily Report ' + dates.dayLabel + ' (Auto)' } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        64,
+        -224
+      ],
+      "id": "d539455f-ed6f-419d-9d2a-58ac66c8a58e",
+      "name": "Build Email HTML"
+    },
+    {
+      "parameters": {
+        "sendTo": "shivani@openmind.in",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.html }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        528,
+        -224
+      ],
+      "id": "8cfeaa2c-cb1e-49e5-98da-02e42995238b",
+      "name": "Send Gmail",
+      "webhookId": "5a0c6096-c53e-4e50-8149-678c7682c2a9",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "IjT0XqiD4hWI7zh2",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates').first().json.day;\nconst query = `SELECT connected_count, booked_visited_count, total_count, connected_count_mtd, booked_visited_count_mtd, total_count_mtd FROM calls.psri_leads WHERE service_id = 1287 AND report_date = '${d}';`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        16,
+        -592
+      ],
+      "id": "83a536e1-4d7b-437e-b261-c34a87a535ee",
+      "name": "Build Query E1"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        224,
+        -592
+      ],
+      "id": "17771357-326b-4267-acd4-a83f711f45d8",
+      "name": "Exec Query E1",
+      "credentials": {
+        "mySql": {
+          "id": "v5Gyk2FFP40d6pvi",
+          "name": "PSRI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates').first().json.day;\nconst query = `SELECT connected_count, already_visited_count, rescheduled_count, total_count, connected_count_mtd, already_visited_count_mtd, rescheduled_count_mtd, total_count_mtd FROM calls.psri_no_show WHERE service_id = 1287 AND report_date = '${d}';`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        416,
+        -592
+      ],
+      "id": "19690789-b701-497b-801b-46d2412ba999",
+      "name": "Build Query F1"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        624,
+        -592
+      ],
+      "id": "c3a3f569-cd5b-4a3f-95b3-5959824bae27",
+      "name": "Exec Query F1",
+      "credentials": {
+        "mySql": {
+          "id": "v5Gyk2FFP40d6pvi",
+          "name": "PSRI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates').first().json.day;\nconst from = $('Compute Dates').first().json.mtdFrom;\nconst to = $('Compute Dates').first().json.mtdTo;\n// Replaces the retired Excel-based sync (psri_obfollowups_excel_sync.json ->\n// calls.psri_ob_followups). OB Followups tracking moved into the CRM's own\n// prospect_activity_log table from Dec 2026 onward.\n//\n// Connected / Booked+Already Visited are counted from status_change log\n// rows (field_changed='call_status'/'lead_status', new_value=...), NOT by\n// joining call_attempt rows to the prospect's CURRENT status -- an earlier\n// version of this query did that and over-counted: a prospect dialed twice\n// before reaching a status had BOTH call_attempt rows credited to it once\n// that status became current. Counting the actual status_change event\n// instead gives one count per real transition -- verified against a manual\n// DB pull (9 MTD / 5 for 9th Dec, matching this logic exactly).\n//\n// created on psri.* tables is already IST (see Build Query H's note), so\n// no +330 offset is applied here.\nconst query = `\nSELECT\n  SUM(CASE WHEN action='call_attempt' AND DATE(created) = '${d}' THEN 1 ELSE 0 END) AS total_count,\n  SUM(CASE WHEN action='status_change' AND field_changed='call_status' AND new_value='Connected' AND DATE(created) = '${d}' THEN 1 ELSE 0 END) AS connected_count,\n  SUM(CASE WHEN action='status_change' AND field_changed='lead_status' AND new_value IN ('Appointment Booked','Already Visited in our Hospital') AND DATE(created) = '${d}' THEN 1 ELSE 0 END) AS booked_already_visited_count,\n  SUM(CASE WHEN action='call_attempt' THEN 1 ELSE 0 END) AS total_count_mtd,\n  SUM(CASE WHEN action='status_change' AND field_changed='call_status' AND new_value='Connected' THEN 1 ELSE 0 END) AS connected_count_mtd,\n  SUM(CASE WHEN action='status_change' AND field_changed='lead_status' AND new_value IN ('Appointment Booked','Already Visited in our Hospital') THEN 1 ELSE 0 END) AS booked_already_visited_count_mtd\nFROM psri.prospect_activity_log\nWHERE DATE(created) BETWEEN '${from}' AND '${to}';`;\nreturn [{ json: { query } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        816,
+        -592
+      ],
+      "id": "577e6a3e-3236-48c6-b556-f843b6bbd2ed",
+      "name": "Build Query G1"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        1024,
+        -592
+      ],
+      "id": "1e5b8ac4-5f35-4f8c-88df-2af6c3b3588d",
+      "name": "Exec Query G1",
+      "credentials": {
+        "mySql": {
+          "id": "v5Gyk2FFP40d6pvi",
+          "name": "PSRI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Compute Dates').first().json.day, from = $('Compute Dates').first().json.mtdFrom, to = $('Compute Dates').first().json.mtdTo;\n// Reads psri.cases directly (the in-house CRM) instead of the old\n// calls.psri_high_value snapshot table, which was only ever populated by a\n// VTiger-login-based n8n job (crm_psri_highvalue_daily.json) that silently\n// started writing zero rows from 2026-10-31 onward. psri.cases already\n// holds full history, so there's nothing to backfill -- querying it live\n// for both \"yesterday\" and MTD gives correct numbers for any date range.\n// Dedup is SAME-DAY by contact_mobile (not contact_id -- the CRM sometimes\n// creates a second contact_id for a phone number it already has on file,\n// which under-deduped repeat callers). created is already stored in IST\n// (not UTC), so no +330 offset is applied when bucketing by day -- that\n// offset was double-shifting late-night calls across midnight.\nconst query = `\nWITH hv_raw AS (\n  SELECT\n    DATE(created) AS report_date,\n    contact_mobile,\n    CASE\n      WHEN LOWER(TRIM(type_of_procedure)) = 'day care procedure' THEN 'day_care'\n      WHEN LOWER(TRIM(type_of_procedure)) = 'surgery' THEN 'surgery'\n      WHEN LOWER(TRIM(type_of_procedure)) = 'transplant' THEN 'transplant'\n      WHEN LOWER(TRIM(type_of_procedure)) = 'dialysis' THEN 'dialysis'\n      ELSE 'other'\n    END AS bucket,\n    ROW_NUMBER() OVER (PARTITION BY DATE(created), contact_mobile ORDER BY created) AS rn\n  FROM psri.cases\n  WHERE is_high_value = 1 AND channel <> 'Web'\n    AND created >= '${from}'\n    AND created < DATE_ADD('${to}', INTERVAL 1 DAY)\n)\nSELECT\n  SUM(CASE WHEN report_date = '${d}' AND rn = 1 THEN 1 ELSE 0 END) AS day_total_unique,\n  SUM(CASE WHEN report_date = '${d}' AND rn > 1 THEN 1 ELSE 0 END) AS day_total_duplicate,\n  SUM(CASE WHEN rn = 1 THEN 1 ELSE 0 END) AS mtd_total_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='day_care' AND rn=1 THEN 1 ELSE 0 END) AS day_dc_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='day_care' AND rn>1 THEN 1 ELSE 0 END) AS day_dc_duplicate,\n  SUM(CASE WHEN bucket='day_care' AND rn=1 THEN 1 ELSE 0 END) AS mtd_dc_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='surgery' AND rn=1 THEN 1 ELSE 0 END) AS day_surg_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='surgery' AND rn>1 THEN 1 ELSE 0 END) AS day_surg_duplicate,\n  SUM(CASE WHEN bucket='surgery' AND rn=1 THEN 1 ELSE 0 END) AS mtd_surg_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='transplant' AND rn=1 THEN 1 ELSE 0 END) AS day_trans_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='transplant' AND rn>1 THEN 1 ELSE 0 END) AS day_trans_duplicate,\n  SUM(CASE WHEN bucket='transplant' AND rn=1 THEN 1 ELSE 0 END) AS mtd_trans_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='dialysis' AND rn=1 THEN 1 ELSE 0 END) AS day_dial_unique,\n  SUM(CASE WHEN report_date = '${d}' AND bucket='dialysis' AND rn>1 THEN 1 ELSE 0 END) AS day_dial_duplicate,\n  SUM(CASE WHEN bucket='dialysis' AND rn=1 THEN 1 ELSE 0 END) AS mtd_dial_unique\nFROM hv_raw;`;\nreturn [{ json: { query } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1216,
+        -592
+      ],
+      "id": "5ab19d9f-c627-4df0-8633-f7d833852b60",
+      "name": "Build Query H1"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        1424,
+        -592
+      ],
+      "id": "4f41bd45-d9f0-45b5-883e-5c9b2a355cb5",
+      "name": "Exec Query H1",
+      "credentials": {
+        "mySql": {
+          "id": "v5Gyk2FFP40d6pvi",
+          "name": "PSRI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const from = $('Compute Dates').first().json.mtdFrom;\nconst to = $('Compute Dates').first().json.mtdTo;\n\nconst reasonCase = (label, callForValues) => {\n  const list = callForValues.map(v => `'${v.replace(/'/g, \"''\")}'`).join(',');\n  return `\nSELECT 'Reasons for Call' AS category, '${label}' AS metric, DATE(created + INTERVAL 330 MINUTE) AS day, COUNT(*) AS cnt\nFROM psri.cases\nWHERE channel != 'Web' AND DATE(created + INTERVAL 330 MINUTE) BETWEEN '${from}' AND '${to}'\n  AND REPLACE(TRIM(call_for), '/ ', '/') IN (${list})\nGROUP BY DATE(created + INTERVAL 330 MINUTE)`;\n};\n\n// 2026-10-30 is the CRM cutover date: the old VTiger-based High Value job\n// (crm_psri_highvalue_daily.json, calls.psri_high_value) stayed reasonably\n// trustworthy through Oct 29 but was already drifting by the 30th, and\n// wrote flat zero rows from the 31st onward (silently broken VTiger\n// access). Per explicit instruction: dates before the cutover keep reading\n// the old table as-is (it's the only record of those days -- psri.cases'\n// own 'Type of Procedure' field had a data-entry gap in October so its\n// category breakdown for that period is less complete, not more), dates\n// on/after the cutover compute live from psri.cases (the in-house CRM).\nconst HV_CUTOVER = '2026-10-30';\nconst hvAgg = `(\n  SELECT report_date, total_unique, total_duplicate, day_care_unique, day_care_duplicate,\n    surgery_unique, surgery_duplicate, transplant_unique, transplant_duplicate, dialysis_unique, dialysis_duplicate\n  FROM calls.psri_high_value\n  WHERE service_id = 1287 AND report_date BETWEEN '${from}' AND '${to}' AND report_date < '${HV_CUTOVER}'\n  UNION ALL\n  SELECT report_date,\n    SUM(rn=1) AS total_unique, SUM(rn>1) AS total_duplicate,\n    SUM(rn=1 AND bucket='day_care') AS day_care_unique, SUM(rn>1 AND bucket='day_care') AS day_care_duplicate,\n    SUM(rn=1 AND bucket='surgery') AS surgery_unique, SUM(rn>1 AND bucket='surgery') AS surgery_duplicate,\n    SUM(rn=1 AND bucket='transplant') AS transplant_unique, SUM(rn>1 AND bucket='transplant') AS transplant_duplicate,\n    SUM(rn=1 AND bucket='dialysis') AS dialysis_unique, SUM(rn>1 AND bucket='dialysis') AS dialysis_duplicate\n  FROM (\n    SELECT DATE(created) AS report_date, contact_mobile,\n      CASE\n        WHEN LOWER(TRIM(type_of_procedure)) = 'day care procedure' THEN 'day_care'\n        WHEN LOWER(TRIM(type_of_procedure)) = 'surgery' THEN 'surgery'\n        WHEN LOWER(TRIM(type_of_procedure)) = 'transplant' THEN 'transplant'\n        WHEN LOWER(TRIM(type_of_procedure)) = 'dialysis' THEN 'dialysis'\n        ELSE 'other'\n      END AS bucket,\n      ROW_NUMBER() OVER (PARTITION BY DATE(created), contact_mobile ORDER BY created) AS rn\n    FROM psri.cases\n    WHERE is_high_value = 1 AND channel <> 'Web'\n      AND created >= GREATEST('${from}', '${HV_CUTOVER}')\n      AND created < DATE_ADD('${to}', INTERVAL 1 DAY)\n  ) t\n  GROUP BY report_date\n) hv_agg`;\n\n// OB Followups (G) daily aggregate -- replaces the retired Excel sync\n// (psri_obfollowups_excel_sync.json -> calls.psri_ob_followups); see Build\n// Query G for the rationale (status_change events, not a current-snapshot\n// join -- the join over-counts when a prospect was dialed more than once\n// before reaching a status; no +330 offset since psri.* created is IST).\nconst obAgg = `(\n  SELECT DATE(created) AS report_date,\n    SUM(CASE WHEN action='call_attempt' THEN 1 ELSE 0 END) AS total_count,\n    SUM(CASE WHEN action='status_change' AND field_changed='call_status' AND new_value='Connected' THEN 1 ELSE 0 END) AS connected_count,\n    SUM(CASE WHEN action='status_change' AND field_changed='lead_status' AND new_value IN ('Appointment Booked','Already Visited in our Hospital') THEN 1 ELSE 0 END) AS booked_already_visited_count\n  FROM psri.prospect_activity_log\n  WHERE DATE(created) BETWEEN '${from}' AND '${to}'\n  GROUP BY DATE(created)\n) ob_agg`;\n\nconst query = `\n-- Call Matrix (A1)\nSELECT 'Call Matrix' AS category, 'Overall Calls (Total)' AS metric, cd.call_date AS day, COUNT(*) AS cnt\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' GROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'During Working Hours', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'During Non-Working Hours', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND NOT EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'Inbound Answered (CC) IVR=1', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition='Answer' AND cd.ivr='Appointement/Other'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'Outbound Dialed', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='OUTBOUND'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'Missed Calls (CC) IVR=1', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.ivr='Appointement/Other' AND cd.customer <> '1130611700'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\n  AND NOT EXISTS (SELECT 1 FROM calls.call_disposition cd2 WHERE cd2.service_id=cd.service_id AND cd2.customer=cd.customer AND cd2.call_date=cd.call_date AND cd2.disposition='Answer' AND cd2.id<>cd.id AND cd2.call_type='INBOUND')\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'Missed from 30611700 (CC) IVR=1', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.ivr='Appointement/Other' AND cd.customer='1130611700'\n  AND EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id=cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern='All days' OR DAYOFWEEK(cd.start_time)<>1))\nGROUP BY cd.call_date\n\nUNION ALL\nSELECT 'Call Matrix', 'Missed Calls (Over All)', cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}'\n  AND cd.call_type='INBOUND' AND cd.disposition<>'Answer' AND cd.customer<>'1130611700'\n  AND NOT EXISTS (SELECT 1 FROM calls.call_disposition cd2 WHERE cd2.service_id=cd.service_id AND cd2.customer=cd.customer AND cd2.call_date=cd.call_date AND cd2.disposition='Answer' AND cd2.id<>cd.id AND cd2.call_type='INBOUND')\nGROUP BY cd.call_date\n\n-- Missed Call Callback (A2)\nUNION ALL\nSELECT 'Missed Call Callback', 'Missed Calls Attempted', missed.call_date, COUNT(*) FROM (\n  SELECT DISTINCT cd.call_date, cd.customer, cd.service_id FROM calls.call_disposition cd\n  WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n    AND cd.disposition IN ('Agent Missed','IVR Missed','Queue Missed','Service Missed')\n) missed\nJOIN calls.call_disposition ob ON ob.service_id = missed.service_id AND ob.customer = missed.customer AND ob.call_date = missed.call_date AND ob.call_type = 'OUTBOUND'\nGROUP BY missed.call_date\n\nUNION ALL\nSELECT 'Missed Call Callback', 'Missed Calls Answered', call_date, SUM(CASE WHEN disposition='Answer' THEN 1 ELSE 0 END) FROM (\n  SELECT missed.call_date, ob.disposition FROM (\n    SELECT DISTINCT cd.call_date, cd.customer, cd.service_id FROM calls.call_disposition cd\n    WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n      AND cd.disposition IN ('Agent Missed','IVR Missed','Queue Missed','Service Missed')\n  ) missed\n  JOIN calls.call_disposition ob ON ob.service_id = missed.service_id AND ob.customer = missed.customer AND ob.call_date = missed.call_date AND ob.call_type = 'OUTBOUND'\n) cb GROUP BY call_date\n\nUNION ALL\nSELECT 'Missed Call Callback', 'Missed Calls Not Answered', call_date, SUM(CASE WHEN disposition<>'Answer' THEN 1 ELSE 0 END) FROM (\n  SELECT missed.call_date, ob.disposition FROM (\n    SELECT DISTINCT cd.call_date, cd.customer, cd.service_id FROM calls.call_disposition cd\n    WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n      AND cd.disposition IN ('Agent Missed','IVR Missed','Queue Missed','Service Missed')\n  ) missed\n  JOIN calls.call_disposition ob ON ob.service_id = missed.service_id AND ob.customer = missed.customer AND ob.call_date = missed.call_date AND ob.call_type = 'OUTBOUND'\n) cb GROUP BY call_date\n\n-- IVR Hits (B)\nUNION ALL\nSELECT 'IVR Hits', COALESCE(cd.ivr, '(blank / IVR Missed)'), cd.call_date, COUNT(*)\nFROM calls.call_disposition cd WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\nGROUP BY cd.ivr, cd.call_date\n\n-- IVR Bifurcation (C)\nUNION ALL\nSELECT 'IVR Bifurcation', CONCAT(ivr_label, ' - Total'), day, total FROM (\n  SELECT CASE WHEN cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance') THEN cd.ivr END AS ivr_label,\n    cd.call_date AS day, COUNT(*) AS total\n  FROM calls.call_disposition cd\n  WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n    AND cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance')\n    AND (cd.ivr <> 'Appointement/Other' OR NOT EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id = cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern = 'All days' OR DAYOFWEEK(cd.start_time) <> 1)))\n  GROUP BY ivr_label, cd.call_date\n) c WHERE ivr_label IS NOT NULL\nUNION ALL\nSELECT 'IVR Bifurcation', CONCAT(ivr_label, ' - Answered'), day, answered FROM (\n  SELECT CASE WHEN cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance') THEN cd.ivr END AS ivr_label,\n    cd.call_date AS day, SUM(CASE WHEN cd.disposition='Answer' THEN 1 ELSE 0 END) AS answered\n  FROM calls.call_disposition cd\n  WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n    AND cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance')\n    AND (cd.ivr <> 'Appointement/Other' OR NOT EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id = cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern = 'All days' OR DAYOFWEEK(cd.start_time) <> 1)))\n  GROUP BY ivr_label, cd.call_date\n) c WHERE ivr_label IS NOT NULL\nUNION ALL\nSELECT 'IVR Bifurcation', CONCAT(ivr_label, ' - Missed'), day, missed FROM (\n  SELECT CASE WHEN cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance') THEN cd.ivr END AS ivr_label,\n    cd.call_date AS day, SUM(CASE WHEN cd.disposition<>'Answer' THEN 1 ELSE 0 END) AS missed\n  FROM calls.call_disposition cd\n  WHERE cd.service_id = 1287 AND cd.call_date BETWEEN '${from}' AND '${to}' AND cd.call_type = 'INBOUND'\n    AND cd.ivr IN ('Appointement/Other','Emergency','Ambulance','Insurance')\n    AND (cd.ivr <> 'Appointement/Other' OR NOT EXISTS (SELECT 1 FROM calls.process_shift_schedule ps WHERE ps.service_id = cd.service_id AND TIME(cd.start_time) BETWEEN ps.login_time AND ps.logout_time AND (ps.days_pattern = 'All days' OR DAYOFWEEK(cd.start_time) <> 1)))\n  GROUP BY ivr_label, cd.call_date\n) c WHERE ivr_label IS NOT NULL\n\n-- Reasons for Call (D)\nUNION ALL ${reasonCase('Appointment', ['Appointment', 'Already taken appointment'])}\nUNION ALL ${reasonCase('Called By Mistake', ['Called By Mistake'])}\nUNION ALL ${reasonCase('Complaint/ Feedback', ['Complaint/Feedback'])}\nUNION ALL ${reasonCase('Concern Resolved', ['Concern Resolved'])}\nUNION ALL ${reasonCase('Emergency', ['Emergency'])}\nUNION ALL ${reasonCase('Enquiry or Transfer', ['Enquiry or Transfer'])}\nUNION ALL ${reasonCase('Inaudible or Call Disconnected', ['Inaudible or Call Disconnected'])}\nUNION ALL ${reasonCase('Unable to Connect', ['Unable to Connect'])}\nUNION ALL ${reasonCase('Consulted in Other Hospital', ['Consulted in Other Hospital'])}\nUNION ALL ${reasonCase('Language Barrier', ['Language Barrier'])}\n\n-- Leads (E)\nUNION ALL SELECT 'Leads', 'Connected', report_date, connected_count FROM calls.psri_leads WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'Leads', 'Booked/Visited', report_date, booked_visited_count FROM calls.psri_leads WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'Leads', 'Total', report_date, total_count FROM calls.psri_leads WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\n\n-- No-Show (F)\nUNION ALL SELECT 'No-Show', 'Connected', report_date, connected_count FROM calls.psri_no_show WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'No-Show', 'Already Visited', report_date, already_visited_count FROM calls.psri_no_show WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'No-Show', 'Rescheduled', report_date, rescheduled_count FROM calls.psri_no_show WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\nUNION ALL SELECT 'No-Show', 'Total', report_date, total_count FROM calls.psri_no_show WHERE service_id=1287 AND report_date BETWEEN '${from}' AND '${to}'\n\n-- OB Followups (G) -- reads psri.prospect_activity_log/prospects directly\n-- (Excel sync retired Dec 2026; see Build Query G for rationale)\nUNION ALL SELECT 'OB Followups', 'Connected', report_date, connected_count FROM ${obAgg}\nUNION ALL SELECT 'OB Followups', 'Booked/Visited', report_date, booked_already_visited_count FROM ${obAgg}\nUNION ALL SELECT 'OB Followups', 'Total', report_date, total_count FROM ${obAgg}\n\n-- High Value (H) -- reads psri.cases directly (see Build Query H for why)\nUNION ALL SELECT 'High Value', 'Total (Unique)', report_date, total_unique FROM ${hvAgg}\nUNION ALL SELECT 'High Value', 'Total (Duplicate)', report_date, total_duplicate FROM ${hvAgg}\nUNION ALL SELECT 'High Value', 'Day Care (Unique)', report_date, day_care_unique FROM ${hvAgg}\nUNION ALL SELECT 'High Value', 'Day Care (Duplicate)', report_date, day_care_duplicate FROM ${hvAgg}\nUNION ALL SELECT 'High Value', 'Surgery (Unique)', report_date, surgery_unique FROM ${hvAgg}\nUNION ALL SELECT 'High Value', 'Surgery (Duplicate)', report_date, surgery_duplicate FROM ${hvAgg}\nUNION ALL SELECT 'High Value', 'Transplant (Unique)', report_date, transplant_unique FROM ${hvAgg}\nUNION ALL SELECT 'High Value', 'Transplant (Duplicate)', report_date, transplant_duplicate FROM ${hvAgg}\nUNION ALL SELECT 'High Value', 'Dialysis (Unique)', report_date, dialysis_unique FROM ${hvAgg}\nUNION ALL SELECT 'High Value', 'Dialysis (Duplicate)', report_date, dialysis_duplicate FROM ${hvAgg}\n;`;\n\nreturn [{ json: { query } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1616,
+        -592
+      ],
+      "id": "49469ec0-4cab-462a-915b-d1b4074bf736",
+      "name": "Build Monthly Matrix Query2"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        1824,
+        -592
+      ],
+      "id": "c39d87a2-8773-4061-99e2-ba3b66f9f03f",
+      "name": "Exec Monthly Matrix Query2",
+      "credentials": {
+        "mySql": {
+          "id": "v5Gyk2FFP40d6pvi",
+          "name": "PSRI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const dates = $('Compute Dates').first().json;\nconst rows = $('Exec Monthly Matrix Query2').all().map(i => i.json);\nconst emailJson = $('Build Email HTML').first().json;\n\n// MySQL DATE columns have no time-of-day component -- reading them with\n// getUTC*() (never .toISOString() on a plain Date, never local getFullYear())\n// is what avoids the IST-offset day-shift bug that silently collided Oct 28\n// into Oct 27 earlier in this project. This handles both a Date object and\n// a 'YYYY-MM-DD'-prefixed string, whichever shape the MySQL node hands back.\nfunction dayKey(v) {\n  if (v instanceof Date) {\n    const y = v.getUTCFullYear(), m = String(v.getUTCMonth() + 1).padStart(2, '0'), d = String(v.getUTCDate()).padStart(2, '0');\n    return `${y}-${m}-${d}`;\n  }\n  return String(v).slice(0, 10);\n}\n\n// Full list of calendar dates from the 1st of the month through \"yesterday\"\n// (mtdTo) -- grows by one column each day until the month completes.\nconst allDays = [];\n{\n  const [fy, fm, fd] = dates.mtdFrom.split('-').map(Number);\n  const [ty, tm, td] = dates.mtdTo.split('-').map(Number);\n  let cur = Date.UTC(fy, fm - 1, fd);\n  const end = Date.UTC(ty, tm - 1, td);\n  while (cur <= end) {\n    const d = new Date(cur);\n    allDays.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`);\n    cur += 86400000;\n  }\n}\nfunction fmtDday(iso) {\n  const [y, m, d] = iso.split('-');\n  return `${d}/${m}/${y}`;\n}\n\n// category -> metric -> date -> value, insertion order preserved so the\n// CSV comes out grouped the same way the daily email is sectioned.\nconst table = new Map();\nfunction cell(category, metric) {\n  if (!table.has(category)) table.set(category, new Map());\n  const cat = table.get(category);\n  if (!cat.has(metric)) cat.set(metric, new Map());\n  return cat.get(metric);\n}\nfor (const r of rows) {\n  cell(r.category, r.metric).set(dayKey(r.day), Number(r.cnt) || 0);\n}\n\n// Derived row: Calls Handled by CC = Inbound Answered (IVR=1) + Outbound Dialed,\n// per day -- same definition Build Email HTML uses for the single-day report.\n{\n  const answered = cell('Call Matrix', 'Inbound Answered (CC) IVR=1');\n  const dialed = cell('Call Matrix', 'Outbound Dialed');\n  const handled = cell('Call Matrix', 'Calls Handled by CC (Inb Answered+Outbound Dialled)');\n  for (const d of allDays) handled.set(d, (answered.get(d) || 0) + (dialed.get(d) || 0));\n}\n\nconst CATEGORY_ORDER = ['Call Matrix', 'Missed Call Callback', 'IVR Hits', 'IVR Bifurcation', 'Reasons for Call', 'Leads', 'No-Show', 'OB Followups', 'High Value'];\n\nfunction csvCell(v) {\n  const s = String(v);\n  return /[\",\\n]/.test(s) ? '\"' + s.replace(/\"/g, '\"\"') + '\"' : s;\n}\n\nconst header = ['Category', 'Metric', 'MTD', ...allDays.map(fmtDday)];\nconst lines = [header.map(csvCell).join(',')];\nfor (const category of CATEGORY_ORDER) {\n  const metrics = table.get(category);\n  if (!metrics) continue;\n  for (const [metric, byDate] of metrics) {\n    const values = allDays.map(d => byDate.get(d) || 0);\n    const mtd = values.reduce((s, v) => s + v, 0);\n    lines.push([category, metric, mtd, ...values].map(csvCell).join(','));\n  }\n}\nconst csv = lines.join('\\r\\n');\n\nconst monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];\nconst [mtdYear, mtdMonthNum] = dates.mtdFrom.split('-');\nconst fileLabel = monthNames[Number(mtdMonthNum) - 1] + mtdYear;\n\nreturn [{\n  json: { html: emailJson.html, subject: emailJson.subject },\n  binary: {\n    data: {\n      data: Buffer.from(csv, 'utf8').toString('base64'),\n      mimeType: 'text/csv',\n      fileName: `PSRI_Monthly_Matrix_${fileLabel}.csv`\n    }\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        176,
+        -224
+      ],
+      "id": "f9e4fc5f-e0cf-4133-9646-a71a23ff9437",
+      "name": "Build Monthly Matrix Output2"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Build Query E": {
+      "main": [
+        [
+          {
+            "node": "Exec Query E",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query E": {
+      "main": [
+        [
+          {
+            "node": "Build Query F",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query F": {
+      "main": [
+        [
+          {
+            "node": "Exec Query F",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query F": {
+      "main": [
+        [
+          {
+            "node": "Build Query G",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query G": {
+      "main": [
+        [
+          {
+            "node": "Exec Query G",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query G": {
+      "main": [
+        [
+          {
+            "node": "Build Query H",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query H": {
+      "main": [
+        [
+          {
+            "node": "Exec Query H",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query H": {
+      "main": [
+        [
+          {
+            "node": "Build Monthly Matrix Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Monthly Matrix Query": {
+      "main": [
+        [
+          {
+            "node": "Exec Monthly Matrix Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Monthly Matrix Query": {
+      "main": [
+        [
+          {
+            "node": "Build Email HTML1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Monthly Matrix Output": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily at 10am1": {
+      "main": [
+        [
+          {
+            "node": "Compute Dates1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Dates1": {
+      "main": [
+        [
+          {
+            "node": "Build Query A",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query A": {
+      "main": [
+        [
+          {
+            "node": "Exec Query A",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query A": {
+      "main": [
+        [
+          {
+            "node": "Build Query A3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query A3": {
+      "main": [
+        [
+          {
+            "node": "Exec Query A3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query A3": {
+      "main": [
+        [
+          {
+            "node": "Build Query B1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query B1": {
+      "main": [
+        [
+          {
+            "node": "Exec Query B1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query B1": {
+      "main": [
+        [
+          {
+            "node": "Build Query C1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query C1": {
+      "main": [
+        [
+          {
+            "node": "Exec Query C1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query C1": {
+      "main": [
+        [
+          {
+            "node": "Build Query D1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query D1": {
+      "main": [
+        [
+          {
+            "node": "Exec Query D1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query D1": {
+      "main": [
+        [
+          {
+            "node": "Build Query E",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Email HTML1": {
+      "main": [
+        [
+          {
+            "node": "Build Monthly Matrix Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily at 10am": {
+      "main": [
+        [
+          {
+            "node": "Compute Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Dates": {
+      "main": [
+        [
+          {
+            "node": "Build Query A1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query A1": {
+      "main": [
+        [
+          {
+            "node": "Exec Query A1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query A1": {
+      "main": [
+        [
+          {
+            "node": "Build Query A2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query A2": {
+      "main": [
+        [
+          {
+            "node": "Exec Query A2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query A2": {
+      "main": [
+        [
+          {
+            "node": "Build Query B",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query B": {
+      "main": [
+        [
+          {
+            "node": "Exec Query B",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query B": {
+      "main": [
+        [
+          {
+            "node": "Build Query C",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query C": {
+      "main": [
+        [
+          {
+            "node": "Exec Query C",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query C": {
+      "main": [
+        [
+          {
+            "node": "Build Query D",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query D": {
+      "main": [
+        [
+          {
+            "node": "Exec Query D",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query D": {
+      "main": [
+        [
+          {
+            "node": "Build Query E1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Email HTML": {
+      "main": [
+        [
+          {
+            "node": "Build Monthly Matrix Output2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query E1": {
+      "main": [
+        [
+          {
+            "node": "Exec Query E1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query E1": {
+      "main": [
+        [
+          {
+            "node": "Build Query F1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query F1": {
+      "main": [
+        [
+          {
+            "node": "Exec Query F1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query F1": {
+      "main": [
+        [
+          {
+            "node": "Build Query G1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query G1": {
+      "main": [
+        [
+          {
+            "node": "Exec Query G1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query G1": {
+      "main": [
+        [
+          {
+            "node": "Build Query H1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query H1": {
+      "main": [
+        [
+          {
+            "node": "Exec Query H1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Query H1": {
+      "main": [
+        [
+          {
+            "node": "Build Monthly Matrix Query2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Monthly Matrix Query2": {
+      "main": [
+        [
+          {
+            "node": "Exec Monthly Matrix Query2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Monthly Matrix Query2": {
+      "main": [
+        [
+          {
+            "node": "Build Email HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Monthly Matrix Output2": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "5dfcacfb-567d-4dca-924d-99fe463705ba",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "8442590b0e55dbd54e355747c7c925a75dfcef3563273e7cbd717163cbe23470"
+  },
+  "id": "xMQfeWto3ZIXRZdE",
+  "tags": []
+}

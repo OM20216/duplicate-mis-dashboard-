@@ -7,13 +7,17 @@ class Scheduler
     public static function dueWorkflows(string $workflowsDir, string $stateFile): array
     {
         $state = file_exists($stateFile) ? (json_decode(file_get_contents($stateFile), true) ?: []) : [];
-        $now = new \DateTimeImmutable('now');
+        $cfg = require dirname(__DIR__) . '/config.php';
+        $tzName = $cfg['schedule_timezone'] ?? 'Asia/Kolkata';
+        try { $tz = new \DateTimeZone($tzName); } catch (\Exception $e) { $tz = new \DateTimeZone('UTC'); }
+        $now = new \DateTimeImmutable('now', $tz);
         $today = $now->format('Y-m-d');
         $due = [];
         foreach (Workflow::listWorkflows($workflowsDir) as $meta) {
             $wf = Workflow::loadFromFile(rtrim($workflowsDir,'/\\') . DIRECTORY_SEPARATOR . $meta['file']);
             foreach ($wf->nodes as $n) {
                 if (($n['type'] ?? '') !== 'n8n-nodes-base.scheduleTrigger') continue;
+                if (!empty($n['disabled'])) continue; // n8n ignores disabled triggers
                 $intervals = $n['parameters']['rule']['interval'] ?? [];
                 foreach ($intervals as $interval) {
                     $hour = isset($interval['triggerAtHour']) ? (int)$interval['triggerAtHour'] : null;

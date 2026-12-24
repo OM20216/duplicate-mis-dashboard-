@@ -74,7 +74,7 @@ Not fetched locally (no DB source/shape wired): `tracker-hst-summary`, `tracker-
 
 ## n8n workflow exports in this repo (loaded in React Flow engine)
 
-All 8 are loaded by `workflow-engine` and visible in `/app.html`.
+All 9 are loaded by `workflow-engine` and visible in `/app.html`.
 
 | File | Workflow | Trigger / Webhook | Current runtime note |
 |---|---|---|---|
@@ -83,6 +83,7 @@ All 8 are loaded by `workflow-engine` and visible in `/app.html`.
 | `crm_nihon_mysql.json` | Nihon CRM to MySQL | Schedule daily 08:00 | Runnable via engine (needs source/creds as configured). |
 | `nihon_productivity_webhook.json` | Tracker Nihon Productivity Webhook | `GET /webhook/nihon-productivity` | Loaded in React Flow; webhook currently served by DB-backed handler for local reliability. |
 | `psri_attendance_webhook.json` | PSRI attendance webhook | `GET /webhook/psri-attendance` + manual | Loaded in React Flow; webhook currently served by DB-backed handler (original needs Graph/SharePoint OAuth). |
+| `psri_daily_report_email.json` | PSRI Daily Report Email | Schedule daily 10:00 IST (active `Daily at 10am`; `Daily at 10am1` disabled) | Runs end-to-end via JSON workflow against local MySQL: builds daily email HTML + `PSRI_Monthly_Matrix_<MonYYYY>.csv`; Gmail send is stubbed until `gmailOAuth2` credentials are configured. |
 | `resmed_daily_report_email.json` | ResMed Daily Report Email | Schedule daily 10:00 + `GET /webhook/resmed-send-daily-report` | Runs via JSON workflow; report builds, Gmail send stubbed until credentials configured. |
 | `resmed_tag_correction_notification_email.json` | ResMed Call Tag Correction Notification Email | Schedule daily 09:00 | Loaded/runnable; mail send needs credentials. |
 | `tracker_appreciation_escalation_webhook.json` | Tracker Appreciation Escalation Webhook | `GET /webhook/tracker-appreciation-escalation` | Loaded in React Flow; webhook currently served by DB-backed handler. |
@@ -176,13 +177,13 @@ Files using this config:
 ## Current status (PHP + React Flow replacement)
 
 - **Done (code):** frontend webhook URLs are configurable and default to same-origin `/webhook/`; PHP engine added (`workflow-engine/`) to load existing n8n JSON workflows and serve `/webhook/<path>` + React Flow UI.
-- **Done (local run):** engine runs on this PC via WSL (Ubuntu) with PHP 8.5 + Node 22. `/api/health` responds OK and `/api/workflows` lists the 8 exported workflows.
+- **Done (local run):** engine runs on this PC (PHP 8.3 ZTS on Windows / PHP 8.5 + Node 22 in WSL). `/api/health` responds OK and `/api/workflows` lists the 9 exported workflows.
 - **Done (DB-backed webhooks):** `workflow-engine/src/BuiltinEndpoints.php` serves the dashboard/tracker endpoints directly from the configured MySQL database using the exact row shapes the frontend expects (`mis-dashboard`, `call-audit-export`, tracker insights, `tracker-last-submissions`, `unified-tracker-form`, `tracker-ondc-agent-names`, `resmed-flagged-tags`, `psri-attendance`, etc.). Verified locally: `admin.html` loads 14,470 rows across all 8 processes with no API errors.
 - **Local sign-in:** loopback origins (`localhost`/`127.0.0.1`) use a local dev session to avoid `AADSTS50011`; hosted origins use real MSAL sign-in.
-- **Runner fixes:** n8n `{{ ... }}` expressions inside SQL strings now resolve, primitive expression results are handled, and `respondToWebhook` expressions are evaluated. `resmed-send-daily-report` now executes its JSON workflow end-to-end (Gmail node is stubbed until mail credentials are configured).
+- **Runner fixes:** n8n `{{ ... }}` expressions inside SQL strings now resolve, primitive expression results are handled, and `respondToWebhook` expressions are evaluated. `mySql` result rows are emitted one item per row based on `DB::query()`'s result shape (so SELECTs preceded by `--` comments work, e.g. `PSRI Daily Report Email` monthly matrix CSV). `Scheduler` ignores disabled triggers and uses configurable `schedule_timezone` (default `Asia/Kolkata`, override `SCHEDULE_TIMEZONE`). `resmed-send-daily-report` and `psri_daily_report_email.json` execute their JSON workflows end-to-end (Gmail node is stubbed until mail credentials are configured).
 - **DB audit (checked all 13 DBs on the MySQL server):** `tracker-psri-ob-detail` is now served from real tables (`calls.psri_leads_by_agent`, `psri_no_show_by_agent`, `psri_ob_followups_by_agent`). `tracker-stg-tagging` is now served from `calls.call_disposition` `Case Logged,N` notes (Facility SIPs resolved via `agent_alt_numbers`/`daywise_summary`/`essl_agent_mapping`).
 - **Still no local DB source (local handler returns `[]`; upstream proxy serves live data where available):** `tracker-hst-summary` and `tracker-hst-allocation-report` (ResMed HST sheets - no HST table in any DB; only unstructured HST mentions in `call_disposition.note`). `tracker-nps-feedback`, `tracker-complaints`, `tracker-order-tracking`, `tracker-voc-rca` are not referenced by current frontend JS and have no matching dashboard-shaped table mapping. These need workflow export + credentials/source table for full local independence.
-- **Endpoint status (verified):** 23 endpoints return real data (HTTP 200), 6 return empty `[]` (HTTP 200, missing source), 0 API 404/500. All 8 workflow JSONs load in React Flow. Dashboard/tracker/React Flow UI smoke-tested.
+- **Endpoint status (verified):** 23 endpoints return real data (HTTP 200), 6 return empty `[]` (HTTP 200, missing source), 0 API 404/500. All 9 workflow JSONs load in React Flow. Dashboard/tracker/React Flow UI smoke-tested.
 - **Accuracy parity with live n8n (verified):** `/webhook/mis-dashboard` is served directly from local MySQL (`BuiltinEndpoints::COMBINED_COLUMNS` aligned to upstream n8n) and returns all 14,545 rows / 65 columns matching `https://automation.openmindhelpline.com/webhook/mis-dashboard` (sorted-row identical; 0 value mismatches; frontend `aggregateProcess`/`aggregateAgents` identical for all processes). Verified in browser on `admin.html`, `process.html?process=ResMed`, and `tracker-form.html`.
 - **Optional upstream proxy:** `workflow-engine/config.php` has `webhook_upstream` (override with env `WEBHOOK_UPSTREAM`, default `https://automation.openmindhelpline.com/webhook/`). Endpoints whose sources aren't staged locally (HST/SharePoint, PSRI attendance, CRM productivity/tracker insights) proxy to upstream n8n with local DB fallback, so the dashboard shows exact upstream numbers. Set `WEBHOOK_UPSTREAM=''` to run fully local/offline. `mis-dashboard`, `call-audit-export`, `tracker-last-submissions`, `resmed-flagged-tags`, and `unified-tracker-form` always use the local DB handler first. Empty 200 upstream responses are normalized to `[]`.
 
@@ -212,7 +213,7 @@ Files using this config:
    - Added `workflow-engine/config.local.example.php`; gitignored `workflow-engine/config.local.php` and `workflow-engine/storage_schedule.json`.
 
 7. **Verification (local)**
-   - Engine: `http://127.0.0.1:8080/api/health` OK; `/api/workflows` lists 8 workflows.
+   - Engine: `http://127.0.0.1:8080/api/health` OK; `/api/workflows` lists 9 workflows.
    - Dashboard: `admin.html` loads 14,470 rows across 8 processes; process/tracker pages load with no API 404/500.
    - Webhook status: 23 endpoints return real data; 6 return `[]` (no local source/shape).
 
