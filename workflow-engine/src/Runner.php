@@ -135,19 +135,25 @@ class Runner
         $useGraph = GraphMailer::configured($cfg);
         if (!$useGraph && !Mailer::configured($cfg)) {
             // Connector node: preserve workflow but require external connector config.
+            $this->context['mail_skipped'][] = "$name: mail is not configured";
             return ['items' => $items, '__warning__' => "Connector node '$name' ($type) not executed; configure connector."];
         }
-        $overrideTo = (string) ($this->context['mail_to'] ?? '');
+        // Explicit recipient (send tool), else the test inbox from config, else the workflow's own.
+        $overrideTo = (string) ($this->context['mail_to'] ?? '') ?: (string) ($cfg['mail_test_to'] ?? '');
         foreach ($items as $item) {
             $to = $overrideTo !== ''
                 ? $overrideTo
                 : trim((string) $this->resolveExpressions($params['sendTo'] ?? ($params['to'] ?? ''), $item, $name));
+            if ($to === '' || preg_match('/FILL_IN|@example\.(com|org|net)\b/i', $to)) {
+                $this->context['mail_skipped'][] = "$name: no real recipient set in the workflow";
+                continue;
+            }
             $subject = (string) $this->resolveExpressions($params['subject'] ?? '', $item, $name);
             $html = (string) $this->resolveExpressions($params['message'] ?? ($params['html'] ?? ''), $item, $name);
             $attachments = [];
             foreach ($item['binary'] ?? [] as $b) {
                 $attachments[] = [
-                    'filename' => (string) ($b['filename'] ?? 'attachment'),
+                    'filename' => (string) ($b['fileName'] ?? $b['filename'] ?? 'attachment'),
                     'data' => base64_decode((string) ($b['data'] ?? '')),
                     'contentType' => (string) ($b['mimeType'] ?? 'application/octet-stream'),
                 ];

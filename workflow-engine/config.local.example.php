@@ -22,6 +22,8 @@ return [
     //     // 'auth_redirect' => 'http://127.0.0.1:8080/index.html',
     //     // 'refresh_token' => '',
     // ],
+    // While testing: send every workflow email here instead of its real recipients.
+    // 'mail_test_to' => 'you@example.com',
     // Optional SMTP delivery for workflow mail nodes (leave unset to stub mail):
     // 'smtp' => [
     //     'host' => 'smtp.gmail.com',

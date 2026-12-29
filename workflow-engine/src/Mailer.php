@@ -37,18 +37,17 @@ class Mailer
 
         try {
             self::expect($fp, '220');
-            self::command($fp, 'EHLO ' . self::heloHost(), '250');
+            $caps = self::command($fp, 'EHLO ' . self::heloHost(), '250');
 
             if ($security === 'starttls') {
                 self::command($fp, 'STARTTLS', '220');
                 if (!@stream_socket_enable_crypto($fp, true, STREAM_CRYPTO_METHOD_TLS_CLIENT)) {
                     throw new \RuntimeException('SMTP STARTTLS negotiation failed');
                 }
-                self::command($fp, 'EHLO ' . self::heloHost(), '250');
+                $caps = self::command($fp, 'EHLO ' . self::heloHost(), '250');
             }
 
             if ($user !== '') {
-                $caps = self::lastResponse($fp);
                 if (stripos($caps, 'AUTH') !== false) {
                     self::command($fp, 'AUTH LOGIN', '334');
                     self::command($fp, base64_encode($user), '334');
@@ -81,8 +80,9 @@ class Mailer
                 $headers[] = 'Content-Type: multipart/mixed; boundary="' . $boundary . '"';
                 $body .= "--$boundary\r\n";
                 $body .= "Content-Type: text/html; charset=UTF-8\r\n";
-                $body .= "Content-Transfer-Encoding: 8bit\r\n\r\n";
-                $body .= $html . "\r\n";
+                // base64: report HTML has lines longer than SMTP's 998-character limit.
+                $body .= "Content-Transfer-Encoding: base64\r\n\r\n";
+                $body .= chunk_split(base64_encode($html), 76, "\r\n");
                 foreach ($attachments as $att) {
                     $filename = basename((string) ($att['filename'] ?? 'attachment'));
                     $mime = (string) ($att['contentType'] ?? 'application/octet-stream');
@@ -95,8 +95,8 @@ class Mailer
                 $body .= "--$boundary--\r\n";
             } else {
                 $headers[] = 'Content-Type: text/html; charset=UTF-8';
-                $headers[] = 'Content-Transfer-Encoding: 8bit';
-                $body = $html;
+                $headers[] = 'Content-Transfer-Encoding: base64';
+                $body = chunk_split(base64_encode($html), 76, "\r\n");
             }
 
             $raw = implode("\r\n", $headers) . "\r\n\r\n" . $body;
@@ -121,10 +121,10 @@ class Mailer
         return preg_match('/^[\x20-\x7E]*$/', $s) ? $s : '=?UTF-8?B?' . base64_encode($s) . '?=';
     }
 
-    private static function command($fp, string $cmd, $expected): void
+    private static function command($fp, string $cmd, $expected): string
     {
         fwrite($fp, $cmd . "\r\n");
-        self::expect($fp, $expected);
+        return self::expect($fp, $expected);
     }
 
     private static function expect($fp, $codes): string

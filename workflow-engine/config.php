@@ -39,6 +39,8 @@ $cfg = [
     // Timezone for n8n scheduleTrigger "at hour" rules (all exported daily
     // workflows are scheduled in IST). Override with SCHEDULE_TIMEZONE if needed.
     'schedule_timezone' => getenv('SCHEDULE_TIMEZONE') ?: 'Asia/Kolkata',
+    // While testing: send every workflow email here instead of its real recipients.
+    'mail_test_to' => getenv('MAIL_TEST_TO') ?: '',
     // Optional SMTP delivery for workflow mail nodes (gmail / microsoftOutlook).
     // Leave host empty to keep mail nodes stubbed.
     'smtp' => [
@@ -71,7 +73,7 @@ if (isset($localCfg['smtp']) && is_array($localCfg['smtp'])) {
 if (isset($localCfg['graph']) && is_array($localCfg['graph'])) {
     $cfg['graph'] = array_merge($cfg['graph'], $localCfg['graph']);
 }
-foreach (['workflows_dir', 'node_bin', 'webhook_upstream', 'schedule_timezone'] as $k) {
+foreach (['mail_test_to', 'workflows_dir', 'node_bin', 'webhook_upstream', 'schedule_timezone'] as $k) {
     if (isset($localCfg[$k]) && $localCfg[$k] !== '') $cfg[$k] = $localCfg[$k];
 }
 

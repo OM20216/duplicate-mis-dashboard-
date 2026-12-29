@@ -30,7 +30,7 @@ $runner->runFromNode($trigger, [['json' => ['scheduled' => true, 'at' => date('c
 
 $sent = $runner->context['mail_sent'] ?? [];
 if (!$sent) {
-    fwrite(STDERR, "No mail was sent (check SMTP config and workflow mail node).\n");
+    fwrite(STDERR, "No mail was sent. " . implode('; ', $runner->context['mail_skipped'] ?? ['The workflow did not reach a mail node.']) . "\n");
     exit(1);
 }
 foreach ($sent as $s) {

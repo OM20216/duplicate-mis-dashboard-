@@ -212,7 +212,7 @@ if ($uri === '/api/run-schedule' && $method === 'POST') {
             $runner = new Runner($wf);
             $runner->runFromNode($job['trigger'], [['json' => ['scheduled' => true, 'at' => date('c')]]]);
             Scheduler::markDone($pack['stateFile'], $job['key']);
-            $ran[] = $job;
+            $ran[] = $job + array_intersect_key($runner->context, ['mail_sent' => 1, 'mail_skipped' => 1]);
         } catch (Throwable $e) {
             // One broken workflow must not block the others.
             Scheduler::markFailed($pack['stateFile'], $job['key'], $e->getMessage());
