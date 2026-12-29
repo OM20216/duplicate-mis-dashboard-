@@ -4,6 +4,9 @@
 $local = __DIR__ . '/config.local.php';
 $localCfg = is_file($local) ? (require $local) : [];
 
+$authTenantId = '6fb82fad-19c7-41e5-b5e1-e7e1b02b0323';
+$authClientId = 'b8cda595-fd20-4d3c-a0e4-9cdf62af2028';
+
 $cfg = [
     'mysql' => [
         'host' => getenv('DB_HOST') ?: '127.0.0.1',
@@ -15,8 +18,8 @@ $cfg = [
     ],
     // Microsoft sign-in: only accounts from this company tenant are accepted.
     'auth' => [
-        'client_id' => 'b8cda595-fd20-4d3c-a0e4-9cdf62af2028',
-        'tenant_id' => '6fb82fad-19c7-41e5-b5e1-e7e1b02b0323',
+        'client_id' => $authClientId,
+        'tenant_id' => $authTenantId,
     ],
     // n8n credential name => database on the same MySQL server. Workflow nodes
     // using any other credential run against mysql.database above.
@@ -47,6 +50,16 @@ $cfg = [
         'from_name' => getenv('SMTP_FROM_NAME') ?: 'MIS Reports',
         'security' => getenv('SMTP_SECURITY') ?: 'starttls', // starttls | ssl | none
     ],
+    // Microsoft Graph Mail.Send OAuth (alternative to SMTP; takes precedence).
+    // Set graph.client_secret for app-only Mail.Send, or authorize once via
+    // tools/graph-auth.php for delegated Mail.Send. Leave sender empty to disable.
+    'graph' => [
+        'tenant_id' => $authTenantId,
+        'client_id' => $authClientId,
+        'client_secret' => getenv('GRAPH_CLIENT_SECRET') ?: '',
+        'sender' => getenv('GRAPH_SENDER') ?: '',
+        'refresh_token' => getenv('GRAPH_REFRESH_TOKEN') ?: '',
+    ],
 ];
 
 if (isset($localCfg['mysql']) && is_array($localCfg['mysql'])) {
@@ -54,6 +67,9 @@ if (isset($localCfg['mysql']) && is_array($localCfg['mysql'])) {
 }
 if (isset($localCfg['smtp']) && is_array($localCfg['smtp'])) {
     $cfg['smtp'] = array_merge($cfg['smtp'], $localCfg['smtp']);
+}
+if (isset($localCfg['graph']) && is_array($localCfg['graph'])) {
+    $cfg['graph'] = array_merge($cfg['graph'], $localCfg['graph']);
 }
 foreach (['workflows_dir', 'node_bin', 'webhook_upstream', 'schedule_timezone'] as $k) {
     if (isset($localCfg[$k]) && $localCfg[$k] !== '') $cfg[$k] = $localCfg[$k];

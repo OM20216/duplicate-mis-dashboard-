@@ -8,10 +8,11 @@ require __DIR__ . '/../src/DB.php';
 require __DIR__ . '/../src/Workflow.php';
 require __DIR__ . '/../src/Runner.php';
 require __DIR__ . '/../src/Mailer.php';
+require __DIR__ . '/../src/GraphMailer.php';
 
 $cfg = require __DIR__ . '/../config.php';
-if (!WF\Mailer::configured($cfg)) {
-    fwrite(STDERR, "SMTP is not configured. Set 'smtp' in workflow-engine/config.local.php (see config.local.example.php).\n");
+if (!WF\GraphMailer::configured($cfg) && !WF\Mailer::configured($cfg)) {
+    fwrite(STDERR, "No mail transport configured. Set 'graph' (OAuth) or 'smtp' in workflow-engine/config.local.php.\n");
     exit(1);
 }
 

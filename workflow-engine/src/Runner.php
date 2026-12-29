@@ -2,6 +2,7 @@
 namespace WF;
 
 require_once __DIR__ . '/Mailer.php';
+require_once __DIR__ . '/GraphMailer.php';
 
 class Runner
 {
@@ -131,7 +132,8 @@ class Runner
             throw new \RuntimeException("Node '$name' reads a mailbox, which is not connected yet");
         }
         $cfg = require __DIR__ . '/../config.php';
-        if (!Mailer::configured($cfg)) {
+        $useGraph = GraphMailer::configured($cfg);
+        if (!$useGraph && !Mailer::configured($cfg)) {
             // Connector node: preserve workflow but require external connector config.
             return ['items' => $items, '__warning__' => "Connector node '$name' ($type) not executed; configure connector."];
         }
@@ -150,7 +152,8 @@ class Runner
                     'contentType' => (string) ($b['mimeType'] ?? 'application/octet-stream'),
                 ];
             }
-            Mailer::send($cfg['smtp'], $to, $subject, $html, $attachments);
+            if ($useGraph) GraphMailer::send($cfg, $to, $subject, $html, $attachments);
+            else Mailer::send($cfg['smtp'], $to, $subject, $html, $attachments);
             $this->context['mail_sent'][] = ['node' => $name, 'to' => $to, 'subject' => $subject, 'attachments' => count($attachments)];
         }
         return ['items' => $items];

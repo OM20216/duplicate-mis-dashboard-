@@ -14,6 +14,14 @@ return [
     // Full offline mode (no upstream n8n proxy):
     // 'webhook_upstream' => '',
     // 'schedule_timezone' => 'Asia/Kolkata',
+    // Optional Microsoft Graph Mail.Send OAuth (takes precedence over SMTP):
+    // 'graph' => [
+    //     'sender' => 'sender@openmind.in',       // mailbox to send from
+    //     'client_secret' => 'app-client-secret', // app-only Mail.Send (admin consent)
+    //     // Or authorize once with tools/graph-auth.php for delegated Mail.Send:
+    //     // 'auth_redirect' => 'http://127.0.0.1:8080/index.html',
+    //     // 'refresh_token' => '',
+    // ],
     // Optional SMTP delivery for workflow mail nodes (leave unset to stub mail):
     // 'smtp' => [
     //     'host' => 'smtp.gmail.com',
