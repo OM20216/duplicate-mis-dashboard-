@@ -7,8 +7,8 @@
 require __DIR__ . '/../src/DB.php';
 require __DIR__ . '/../src/Workflow.php';
 require __DIR__ . '/../src/Runner.php';
-require __DIR__ . '/../src/Mailer.php';
-require __DIR__ . '/../src/GraphMailer.php';
+require_once __DIR__ . '/../src/Mailer.php';
+require_once __DIR__ . '/../src/GraphMailer.php';
 
 $cfg = require __DIR__ . '/../config.php';
 if (!WF\GraphMailer::configured($cfg) && !WF\Mailer::configured($cfg)) {
