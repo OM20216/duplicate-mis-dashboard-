@@ -1,6 +1,8 @@
 <?php
 namespace WF;
 
+require_once __DIR__ . '/Mailer.php';
+
 class Runner
 {
     public Workflow $wf;
@@ -115,16 +117,43 @@ class Runner
                 return ['items' => $items];
             case 'n8n-nodes-base.gmail':
             case 'n8n-nodes-base.microsoftOutlook':
-                // Reading mail feeds data into later nodes: passing input through
-                // would save wrong numbers (e.g. zero email_tags), so stop here.
-                if (($params['operation'] ?? 'send') === 'getAll') {
-                    throw new \RuntimeException("Node '$name' reads a mailbox, which is not connected yet");
-                }
-                // Connector nodes: preserve workflow but require external connector config.
-                return ['items' => $items, '__warning__' => "Connector node '$name' ($type) not executed; configure connector."];
+                return $this->runMailNode($params, $items, $name, $type);
             default:
                 throw new \RuntimeException("Unsupported node type: $type ($name)");
         }
+    }
+
+    private function runMailNode(array $params, array $items, string $name, string $type): array
+    {
+        // Reading mail feeds data into later nodes: passing input through
+        // would save wrong numbers (e.g. zero email_tags), so stop here.
+        if (($params['operation'] ?? 'send') === 'getAll') {
+            throw new \RuntimeException("Node '$name' reads a mailbox, which is not connected yet");
+        }
+        $cfg = require __DIR__ . '/../config.php';
+        if (!Mailer::configured($cfg)) {
+            // Connector node: preserve workflow but require external connector config.
+            return ['items' => $items, '__warning__' => "Connector node '$name' ($type) not executed; configure connector."];
+        }
+        $overrideTo = (string) ($this->context['mail_to'] ?? '');
+        foreach ($items as $item) {
+            $to = $overrideTo !== ''
+                ? $overrideTo
+                : trim((string) $this->resolveExpressions($params['sendTo'] ?? ($params['to'] ?? ''), $item, $name));
+            $subject = (string) $this->resolveExpressions($params['subject'] ?? '', $item, $name);
+            $html = (string) $this->resolveExpressions($params['message'] ?? ($params['html'] ?? ''), $item, $name);
+            $attachments = [];
+            foreach ($item['binary'] ?? [] as $b) {
+                $attachments[] = [
+                    'filename' => (string) ($b['filename'] ?? 'attachment'),
+                    'data' => base64_decode((string) ($b['data'] ?? '')),
+                    'contentType' => (string) ($b['mimeType'] ?? 'application/octet-stream'),
+                ];
+            }
+            Mailer::send($cfg['smtp'], $to, $subject, $html, $attachments);
+            $this->context['mail_sent'][] = ['node' => $name, 'to' => $to, 'subject' => $subject, 'attachments' => count($attachments)];
+        }
+        return ['items' => $items];
     }
 
     private function resolveExpressions($value, array $item, string $currentNodeName)

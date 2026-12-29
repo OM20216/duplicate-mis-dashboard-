@@ -1,0 +1,37 @@
+<?php
+/**
+ * Run a workflow's mail-producing chain and deliver its generated email over SMTP.
+ * Usage: php workflow-engine/tools/send-workflow-mail.php <workflow.json> "<trigger>" [recipient]
+ * Recipient overrides the workflow's Send Gmail "sendTo" without editing the JSON.
+ */
+require __DIR__ . '/../src/DB.php';
+require __DIR__ . '/../src/Workflow.php';
+require __DIR__ . '/../src/Runner.php';
+require __DIR__ . '/../src/Mailer.php';
+
+$cfg = require __DIR__ . '/../config.php';
+if (!WF\Mailer::configured($cfg)) {
+    fwrite(STDERR, "SMTP is not configured. Set 'smtp' in workflow-engine/config.local.php (see config.local.example.php).\n");
+    exit(1);
+}
+
+$file = basename($argv[1] ?? 'psri_daily_report_email.json');
+$trigger = $argv[2] ?? 'Daily at 10am';
+$to = $argv[3] ?? '';
+$path = ($cfg['workflows_dir'] ?? realpath(__DIR__ . '/../..')) . DIRECTORY_SEPARATOR . $file;
+if (!is_file($path)) { fwrite(STDERR, "Workflow not found: $path\n"); exit(1); }
+
+$wf = WF\Workflow::loadFromFile($path);
+$context = [];
+if ($to !== '') $context['mail_to'] = $to;
+$runner = new WF\Runner($wf, $context);
+$runner->runFromNode($trigger, [['json' => ['scheduled' => true, 'at' => date('c')]]]);
+
+$sent = $runner->context['mail_sent'] ?? [];
+if (!$sent) {
+    fwrite(STDERR, "No mail was sent (check SMTP config and workflow mail node).\n");
+    exit(1);
+}
+foreach ($sent as $s) {
+    echo "Sent to {$s['to']} | {$s['subject']} | attachments: {$s['attachments']}\n";
+}

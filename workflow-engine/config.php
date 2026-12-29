@@ -36,10 +36,24 @@ $cfg = [
     // Timezone for n8n scheduleTrigger "at hour" rules (all exported daily
     // workflows are scheduled in IST). Override with SCHEDULE_TIMEZONE if needed.
     'schedule_timezone' => getenv('SCHEDULE_TIMEZONE') ?: 'Asia/Kolkata',
+    // Optional SMTP delivery for workflow mail nodes (gmail / microsoftOutlook).
+    // Leave host empty to keep mail nodes stubbed.
+    'smtp' => [
+        'host' => getenv('SMTP_HOST') ?: '',
+        'port' => (int) (getenv('SMTP_PORT') ?: 587),
+        'user' => getenv('SMTP_USER') ?: '',
+        'pass' => getenv('SMTP_PASS') ?: '',
+        'from' => getenv('SMTP_FROM') ?: '',
+        'from_name' => getenv('SMTP_FROM_NAME') ?: 'MIS Reports',
+        'security' => getenv('SMTP_SECURITY') ?: 'starttls', // starttls | ssl | none
+    ],
 ];
 
 if (isset($localCfg['mysql']) && is_array($localCfg['mysql'])) {
     $cfg['mysql'] = array_merge($cfg['mysql'], $localCfg['mysql']);
+}
+if (isset($localCfg['smtp']) && is_array($localCfg['smtp'])) {
+    $cfg['smtp'] = array_merge($cfg['smtp'], $localCfg['smtp']);
 }
 foreach (['workflows_dir', 'node_bin', 'webhook_upstream', 'schedule_timezone'] as $k) {
     if (isset($localCfg[$k]) && $localCfg[$k] !== '') $cfg[$k] = $localCfg[$k];
