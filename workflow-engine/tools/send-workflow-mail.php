@@ -17,7 +17,7 @@ if (!WF\GraphMailer::configured($cfg) && !WF\Mailer::configured($cfg)) {
 }
 
 $file = basename($argv[1] ?? 'psri_daily_report_email.json');
-$trigger = $argv[2] ?? 'Daily at 10am';
+$trigger = $argv[2] ?? 'Daily at 10:30am';
 $to = $argv[3] ?? '';
 $path = ($cfg['workflows_dir'] ?? realpath(__DIR__ . '/../..')) . DIRECTORY_SEPARATOR . $file;
 if (!is_file($path)) { fwrite(STDERR, "Workflow not found: $path\n"); exit(1); }

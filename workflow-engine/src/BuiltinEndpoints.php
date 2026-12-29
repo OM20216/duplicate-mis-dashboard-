@@ -738,7 +738,8 @@ class BuiltinEndpoints
         return $out;
     }
 
-    /* psri.cases.created is UTC, hence +330 minutes to get the IST day. */
+    /* psri.cases.created is already IST; live n8n dropped its +330 minute shift
+       between 24 and 29 Dec 2026. */
     private static function trackerPsriAppointments(string $p, ?string $from, ?string $to): array
     {
         $params = [];
@@ -747,7 +748,7 @@ class BuiltinEndpoints
                        SUM(c.type_of_call = 'Inbound' AND c.status <> 'Incomplete') AS crm_cases,
                        SUM(c.status = 'Incomplete') AS incomplete
                 FROM psri.cases c LEFT JOIN psri.users u ON u.user_id = c.assigned_to
-                WHERE c.channel <> 'Web'" . self::dateFilterSql('DATE(c.created + INTERVAL 330 MINUTE)', $from, $to, $params);
+                WHERE c.channel <> 'Web'" . self::dateFilterSql('DATE(c.created)', $from, $to, $params);
         $rows = DB::query($sql . ' GROUP BY COALESCE(u.name, c.assigned_to)', $params);
         $out = [];
         foreach (['psri_appointments' => 'appointments', 'psri_crm_cases' => 'crm_cases', 'psri_incomplete_cases' => 'incomplete'] as $type => $col) {

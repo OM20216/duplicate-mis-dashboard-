@@ -428,7 +428,8 @@
         "rule": {
           "interval": [
             {
-              "triggerAtHour": 10
+              "triggerAtHour": 10,
+              "triggerAtMinute": 30
             }
           ]
         }
@@ -440,7 +441,7 @@
         -592
       ],
       "id": "f52445b2-26eb-4260-a1cf-82ceb76644bf",
-      "name": "Daily at 10am"
+      "name": "Daily at 10:30am"
     },
     {
       "parameters": {
@@ -640,7 +641,7 @@
     },
     {
       "parameters": {
-        "sendTo": "shivani@openmind.in",
+        "sendTo": "intern@openmind.in, inder@openmind.in",
         "subject": "={{ $json.subject }}",
         "message": "={{ $json.html }}",
         "options": {}
@@ -1111,7 +1112,7 @@
         ]
       ]
     },
-    "Daily at 10am": {
+    "Daily at 10:30am": {
       "main": [
         [
           {

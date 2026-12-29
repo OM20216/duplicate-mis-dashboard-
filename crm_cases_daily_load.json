@@ -1,0 +1,299 @@
+{
+  "name": "CRM Cases Daily Load (VMM, Infres, Baxter)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9,
+              "triggerAtMinute": 5
+            }
+          ]
+        }
+      },
+      "id": "crm-schedule",
+      "name": "Daily at 9:05am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {},
+      "id": "crm-manual",
+      "name": "Run by hand",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Set both to 'YYYY-MM-DD' to reload past days. Leave blank for yesterday (IST).\nconst MANUAL_FROM = '';\nconst MANUAL_TO = '';\n\nconst nowIst = new Date(Date.now() + 5.5 * 3600000);\nconst y = new Date(Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth(), nowIst.getUTCDate() - 1)).toISOString().slice(0, 10);\nreturn [{ json: { from: MANUAL_FROM || y, to: MANUAL_TO || y } }];"
+      },
+      "id": "crm-compute-dates",
+      "name": "Compute Dates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { from, to } = $('Compute Dates').first().json;\n// logged = by the source on the complaint; reminder / update = follow-up log entries.\nconst query = `\nINSERT INTO calls.crm_daily_summary (service_id, report_date, agent_name, resolved_cases, case_logged_email, case_logged_call, case_update, reminder, non_trading)\nSELECT 295, x.d, x.agent, SUM(x.resolved), SUM(x.log_email), SUM(x.log_call), SUM(x.upd), SUM(x.rem), SUM(x.nt)\nFROM (\n  SELECT DATE(l.created) AS d, u.name AS agent,\n    (l.status = 'Closed') AS resolved,\n    (l.status = 'Logged' AND COALESCE(s.sourceOfComplaints, '') = 'E-mail') AS log_email,\n    (l.status = 'Logged' AND COALESCE(s.sourceOfComplaints, '') = 'Call') AS log_call,\n    (l.status = 'Escalated' AND COALESCE(l.fupdonevia, '') = 'E-mail' AND COALESCE(l.remarks, '') NOT LIKE '%remind%' AND COALESCE(l.remarks, '') NOT LIKE '%has been escalated%') AS upd,\n    (l.status NOT IN ('Logged', 'Closed') AND COALESCE(l.remarks, '') LIKE '%remind%') AS rem,\n    0 AS nt\n  FROM vmmdb.vmm_complaintlogs l\n  JOIN vmmdb.vmm_users u ON u.id = l.uid AND u.type = 'user' AND u.name <> 'App User'\n  LEFT JOIN vmmdb.vmm_complaints c ON c.id = l.complaintid\n  LEFT JOIN vmmdb.vmm_complaintstores s ON s.id = c.storerefid\n  WHERE l.created >= '${from}' AND l.created < DATE_ADD('${to}', INTERVAL 1 DAY)\n  UNION ALL\n  SELECT DATE(r.created), u.name, 0, 0, 0, 0, 0, 1\n  FROM vmmdb.vmm_nontradingrequests r\n  JOIN vmmdb.vmm_users u ON u.id = r.uid AND u.type = 'user' AND u.name <> 'App User'\n  WHERE r.created >= '${from}' AND r.created < DATE_ADD('${to}', INTERVAL 1 DAY)\n) x\nGROUP BY x.d, x.agent\nON DUPLICATE KEY UPDATE resolved_cases = VALUES(resolved_cases), case_logged_email = VALUES(case_logged_email), case_logged_call = VALUES(case_logged_call),\n  case_update = VALUES(case_update), reminder = VALUES(reminder), non_trading = VALUES(non_trading);`;\nreturn [{ json: { query } }];"
+      },
+      "id": "crm-build-vmm",
+      "name": "Build VMM",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.query }}",
+        "options": {}
+      },
+      "id": "crm-save-vmm",
+      "name": "Save VMM",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const { from, to } = $('Compute Dates').first().json;\n// A complaint's first log entry = case logged. Later entries that quote a mail\n// (and are not reminders) = case updates; phone notes are not counted.\nconst query = `\nINSERT INTO calls.crm_daily_summary (service_id, report_date, agent_name, case_logged_email, case_logged_call, case_update)\nSELECT 741, x.d, x.agent, SUM(x.is_first AND x.src = 'E-mail'), SUM(x.is_first AND x.src = 'Call'),\n  SUM(NOT x.is_first AND x.remarks LIKE '%mail%' AND x.remarks NOT LIKE '%remind%')\nFROM (\n  SELECT DATE(l.date) AS d, u.name AS agent, COALESCE(l.remarks, '') AS remarks, COALESCE(cd.sourcesofcomplaint, '') AS src,\n    NOT EXISTS (SELECT 1 FROM infresdb.call_complaint_log e WHERE e.pro_complaint_id = l.pro_complaint_id AND e.id < l.id) AS is_first\n  FROM infresdb.call_complaint_log l\n  JOIN infresdb.call_users u ON u.id = l.uid AND u.name <> 'CRM'\n  LEFT JOIN infresdb.call_complaint c ON c.id = l.pro_complaint_id\n  LEFT JOIN infresdb.call_complaint_details cd ON cd.id = c.complaint_id\n  WHERE l.date >= '${from}' AND l.date < DATE_ADD('${to}', INTERVAL 1 DAY)\n) x\nGROUP BY x.d, x.agent\nHAVING SUM(x.is_first) + SUM(NOT x.is_first AND x.remarks LIKE '%mail%' AND x.remarks NOT LIKE '%remind%') > 0\nON DUPLICATE KEY UPDATE case_logged_email = VALUES(case_logged_email), case_logged_call = VALUES(case_logged_call), case_update = VALUES(case_update);`;\nreturn [{ json: { query } }];"
+      },
+      "id": "crm-build-infres",
+      "name": "Build Infres",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.query }}",
+        "options": {}
+      },
+      "id": "crm-save-infres",
+      "name": "Save Infres",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        1100,
+        300
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const { from, to } = $('Compute Dates').first().json;\n// callstatus: 2 = resolved, 1 = partial, anything else = other.\nconst query = `\nINSERT INTO calls.crm_daily_summary (service_id, report_date, agent_name, total_cases, resolved_cases, partial_cases, other_cases)\nSELECT 489, DATE(f.created), u.name, COUNT(*), SUM(f.callstatus = '2'), SUM(f.callstatus = '1'), SUM(f.callstatus NOT IN ('1', '2'))\nFROM baxterdb.baxter_patient_followup f\nJOIN baxterdb.baxter_users u ON u.id = f.userid AND u.type = 'user'\nWHERE f.created >= '${from}' AND f.created < DATE_ADD('${to}', INTERVAL 1 DAY)\nGROUP BY DATE(f.created), u.name\nON DUPLICATE KEY UPDATE total_cases = VALUES(total_cases), resolved_cases = VALUES(resolved_cases), partial_cases = VALUES(partial_cases), other_cases = VALUES(other_cases);`;\nreturn [{ json: { query } }];"
+      },
+      "id": "crm-build-baxter-follow-ups",
+      "name": "Build Baxter Follow-ups",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.query }}",
+        "options": {}
+      },
+      "id": "crm-save-baxter-follow-ups",
+      "name": "Save Baxter Follow-ups",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        1540,
+        300
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const { from, to } = $('Compute Dates').first().json;\nconst query = `\nINSERT INTO calls.crm_daily_summary (service_id, report_date, agent_name, extra)\nSELECT 489, DATE(e.created), u.name, JSON_OBJECT(\n  'escalation_open', CAST(SUM(e.escalationstatus = 'Open') AS SIGNED), 'escalation_total', COUNT(*),\n  'escalation_closed', CAST(SUM(e.escalationstatus = 'Closed') AS SIGNED), 'escalation_completed', CAST(SUM(e.escalationstatus = 'Completed') AS SIGNED),\n  'escalation_pending_from_rhc', CAST(SUM(e.escalationstatus = 'Pending from RHC') AS SIGNED),\n  'escalation_pending_from_field', CAST(SUM(e.escalationstatus = 'Pending from field') AS SIGNED))\nFROM baxterdb.baxter_patient_escalation e\nJOIN baxterdb.baxter_users u ON u.id = e.userid AND u.type = 'user'\nWHERE e.created >= '${from}' AND e.created < DATE_ADD('${to}', INTERVAL 1 DAY)\nGROUP BY DATE(e.created), u.name\nON DUPLICATE KEY UPDATE extra = VALUES(extra);`;\nreturn [{ json: { query } }];"
+      },
+      "id": "crm-build-baxter-escalations",
+      "name": "Build Baxter Escalations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.query }}",
+        "options": {}
+      },
+      "id": "crm-save-baxter-escalations",
+      "name": "Save Baxter Escalations",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        1980,
+        300
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "",
+          "name": "Calls"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily at 9:05am": {
+      "main": [
+        [
+          {
+            "node": "Compute Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run by hand": {
+      "main": [
+        [
+          {
+            "node": "Compute Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Dates": {
+      "main": [
+        [
+          {
+            "node": "Build VMM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build VMM": {
+      "main": [
+        [
+          {
+            "node": "Save VMM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save VMM": {
+      "main": [
+        [
+          {
+            "node": "Build Infres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Infres": {
+      "main": [
+        [
+          {
+            "node": "Save Infres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Infres": {
+      "main": [
+        [
+          {
+            "node": "Build Baxter Follow-ups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Baxter Follow-ups": {
+      "main": [
+        [
+          {
+            "node": "Save Baxter Follow-ups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Baxter Follow-ups": {
+      "main": [
+        [
+          {
+            "node": "Build Baxter Escalations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Baxter Escalations": {
+      "main": [
+        [
+          {
+            "node": "Save Baxter Escalations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {}
+}

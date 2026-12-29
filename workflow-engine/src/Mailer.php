@@ -9,7 +9,9 @@ class Mailer
 {
     public static function configured(array $cfg): bool
     {
-        return !empty($cfg['smtp']['host']) && !empty($cfg['smtp']['from']);
+        $s = $cfg['smtp'] ?? [];
+        // A user name without its password means setup is not finished yet.
+        return !empty($s['host']) && !empty($s['from']) && (empty($s['user']) || !empty($s['pass']));
     }
 
     /**
