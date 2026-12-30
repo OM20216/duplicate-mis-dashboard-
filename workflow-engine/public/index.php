@@ -25,6 +25,8 @@ use WF\Auth;
 
 // mis-dashboard returns every row since launch and outgrows PHP's 128M default.
 ini_set('memory_limit', '512M');
+// Manual runs and webhook workflows can take over 30s against the remote MySQL.
+set_time_limit(0);
 
 $cfg = require __DIR__ . '/../config.php';
 $workflowsDir = $cfg['workflows_dir'];
