@@ -188,12 +188,12 @@
     },
     {
       "parameters": {
-        "sendTo": "harvinder@openmind.in, deepansh@openmind.in",
+        "sendTo": "inder@openmind.in, intern@openmind.in",
         "subject": "={{ $json.subject }}",
         "message": "={{ $json.html }}",
         "options": {
           "appendAttribution": false,
-          "ccList": "inder@openmind.in, amandeep@openmind.in"
+          "ccList": ""
         }
       },
       "id": "c55760b3-ee89-4642-97b4-80a21f25d0ae",
