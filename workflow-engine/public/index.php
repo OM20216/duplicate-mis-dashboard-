@@ -255,8 +255,9 @@ if (preg_match('#^/webhook/(.+)$#', $uri, $m)) {
     }
     // Still on n8n: feeds that need a Microsoft/Gmail login the engine does not
     // have yet (HST sheets, PSRI attendance, sending the ResMed report).
+    // ONDC always runs from its local workflow JSON in the React Flow engine.
     $qs = $_SERVER['QUERY_STRING'] ?? '';
-    if (proxy_webhook($hookPath, $method, $cfg, $qs)) exit;
+    if ($hookPath !== 'ondc-generate-report' && proxy_webhook($hookPath, $method, $cfg, $qs)) exit;
     // Fallback when upstream is unavailable: use the local DB-backed handler.
     if (BuiltinEndpoints::has($hookPath)) {
         try {
