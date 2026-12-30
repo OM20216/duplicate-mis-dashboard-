@@ -74,7 +74,7 @@ Not wired to a live local source (returns `[]` unless proxied/imported): unused 
 
 ## n8n workflow exports in this repo (loaded in React Flow engine)
 
-All 11 are loaded by `workflow-engine` and visible in `/app.html`.
+All 12 are loaded by `workflow-engine` and visible in `/app.html`.
 
 | File | Workflow | Trigger / Webhook | Current runtime note |
 |---|---|---|---|
@@ -83,6 +83,7 @@ All 11 are loaded by `workflow-engine` and visible in `/app.html`.
 | `crm_cases_daily_load.json` | CRM Cases Daily Load (VMM, Infres, Baxter) | Schedule daily 09:05, **disabled until approved**; manual trigger | Replaces the n8n loads of `crm_daily_summary` for these three. Rules rebuilt from the CRM databases and checked against 1-28 Dec 2026 (temporary table): VMM 621/624, Infres 137/138, Baxter 1032/1088 values equal; Baxter differences are statuses that changed after the original load. LOTS still needs its Vtiger login. Set `MANUAL_FROM`/`MANUAL_TO` in `Compute Dates` to reload past days. |
 | `crm_nihon_mysql.json` | Nihon CRM to MySQL | Schedule daily 08:00 | Runnable via engine (needs source/creds as configured). |
 | `nihon_productivity_webhook.json` | Tracker Nihon Productivity Webhook | `GET /webhook/nihon-productivity` | Loaded in React Flow; webhook currently served by DB-backed handler for local reliability. |
+| `ondc.json` | ONDC Productivity Report Email | Manual Trigger + `POST /webhook/ondc-generate-report` (body `{"date":"YYYY-MM-DD"}`) | Imported byte-identical from `C:\Users\Admin\Downloads\ondc.json`; runs end-to-end against local MySQL (10 queries → merge → aggregate → HTML report → Gmail stub). Subject `Productivity Report <date>`, recipients `harvinder@openmind.in, deepansh@openmind.in`, CC `inder@openmind.in, amandeep@openmind.in`; Gmail send stubbed until mail login is configured. |
 | `psri_attendance_webhook.json` | PSRI attendance webhook | `GET /webhook/psri-attendance` + manual | Loaded in React Flow; webhook currently served by DB-backed handler (original needs Graph/SharePoint OAuth). |
 | `psri_daily_report_email.json` | PSRI Daily Report Email | Schedule daily 10:30 IST (active `Daily at 10:30am`, sent to `intern@openmind.in` and `inder@openmind.in`; `Daily at 10am1` disabled) | Runs end-to-end via JSON workflow against local MySQL: builds daily email HTML + `PSRI_Monthly_Matrix_<MonYYYY>.csv`; Gmail send is stubbed until `gmailOAuth2` credentials are configured. |
 | `psri_monthly_report_email.json` | PSRI Monthly Report Email | Schedule 1st of each month 10:30 IST (catches up for 7 days) | Same layout and rules as the daily report with whole-month totals, plus a day-by-day CSV. To rebuild a month, set `MANUAL_MONTH_OVERRIDE` in `Compute Dates`. Needs the same mail login as the daily report. |
@@ -239,6 +240,12 @@ Files using this config:
    - **Demo mail sent:** sent a demo PSRI report mail (HTML + CSV attachment) to `inder@openmind.in` via the signed-in Outlook session and verified in Sent Items (manual demo send; engine auto-send pending Graph/SMTP credentials).
    - **Git (today):** commits pushed on `php-engine-without-n8n` include `46eaf8b` (optional SMTP delivery), `906f7ff` (Microsoft Graph Mail.Send OAuth option), `4569cce` (send tool require fix). (`315a9fb` PSRI import and `2cd0abe` local DB-backed engine work were also part of this effort.)
 
+8. **Work completed on 2026-12-30**
+   - **ONDC workflow added to React Flow:** copied `C:\Users\Admin\Downloads\ondc.json` into the repo byte-identical (SHA-256 `C0E9693B4A9AB96EFF2E74564BC8DC9D4EB6FF9801524C337D9198C86E9FC00A`); `/api/workflows` now lists 12 workflows, `/api/workflow?file=ondc.json` renders 29 nodes / 37 edges.
+   - **ONDC end-to-end verification (no logic/math changes):** `POST /webhook/ondc-generate-report` with `{"date":"2026-12-29"}` → `200 {"success":true,"report_date":"2026-12-29"}`; manual run from `Manual Trigger` completed all 27 active nodes in 3.95s, executing all 10 MySQL queries and generating `Productivity Report 2026-12-29` HTML (15,505 chars). Verified against direct SQL: day `ibAnswered` 34, `obDialed` 37, `missedAgentQueue` 3, `uniqueHandledChat` 402, pending cases 81, `chatVsUniqueOrder` 82.0% (332/405), Email-origin case conversations 232; MTD pending cases 1,672. Mail node skipped as configured (`Send Gmail: mail is not configured`).
+   - **Manual-run timeout fixed:** added `set_time_limit(0);` in `workflow-engine/public/index.php` so long `/api/run` jobs (e.g. PSRI daily/monthly against remote MySQL) no longer hit PHP's 30s default; verified PSRI daily (`Daily at 10:30am`) and PSRI monthly (`Monthly on 1st at 10:30am`) both return 200 with all nodes executed.
+   - **New committed workflow exports (in `ad54dfe`):** `psri_monthly_report_email.json` (25 nodes, monthly catch-up via `Scheduler`) and `crm_cases_daily_load.json` (11 nodes, daily 09:05 schedule disabled until approved); `BuiltinEndpoints::trackerPsriAppointments` aligned to IST `DATE(c.created)`; `Mailer::configured()` now rejects a user without password; `send-workflow-mail.php` defaults to `Daily at 10:30am`.
+
 ## What is still needed for full n8n replacement
 
 1. **Mail credentials (to enable automatic workflow emails)**
@@ -266,7 +273,7 @@ Files using this config:
 
 ## Notes / current limitations
 
-- Workflow JSON files are n8n exports. `psri_daily_report_email.json` was imported from the provided Downloads export (IST date fix applied to two active nodes on 2026-12-29). `combined_summary_*` were updated on 2026-12-24 to the rules live in n8n; `resmed_tag_correction_notification_email.json` date reference was fixed.
+- Workflow JSON files are n8n exports. `psri_daily_report_email.json` was imported from the provided Downloads export (IST date fix applied to two active nodes on 2026-12-29); `ondc.json` was imported byte-identical from `C:\Users\Admin\Downloads\ondc.json` on 2026-12-30. `combined_summary_*` were updated on 2026-12-24 to the rules live in n8n; `resmed_tag_correction_notification_email.json` date reference was fixed.
 - **No frontend/math/logic changes:** dashboard calculation/aggregation logic and workflow business logic were not changed for the parity/offline/scheduling/mail wiring work; changes were limited to engine endpoints/config/runtime/mail transport and docs.
 - Windows NTS `php.exe` may be blocked by Application Control on this PC; use the PHP 8.3 ZTS build.
 - n8n credentials (Graph/SMTP/Gmail/Outlook/SharePoint OAuth) are not exported in workflow JSON; configure via env vars or gitignored `workflow-engine/config.local.php`.

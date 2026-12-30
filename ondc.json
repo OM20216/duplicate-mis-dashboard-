@@ -1,0 +1,848 @@
+{
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "0effd283-a5ca-4bec-a2b2-ac6941e18350",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -3344,
+        2064
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// To backfill/regenerate for a specific past date, set this to 'YYYY-MM-DD' and rerun.\n// MTD runs from the 1st of that date's month through that date.\n// Leave blank for the normal scheduled run, which reports on yesterday (IST).\nconst MANUAL_DATE_OVERRIDE = '';\n\nconst input = items[0] && items[0].json ? items[0].json : {};\nlet reportDate = input.report_date;\n\nif (MANUAL_DATE_OVERRIDE) {\n  reportDate = MANUAL_DATE_OVERRIDE;\n} else if (!reportDate) {\n  const istOffset = 5.5 * 3600000;\n  const d = new Date(Date.now() + istOffset - 24*3600000);\n  reportDate = d.toISOString().slice(0,10);\n}\n\nconst [y, m] = reportDate.split('-');\nconst mtdStart = `${y}-${m}-01`;\nreturn [{ json: { report_date: reportDate, mtd_start: mtdStart } }];\n"
+      },
+      "id": "b2f1bea9-6247-4e79-9211-5c6677874fef",
+      "name": "Compute Dates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2672,
+        2064
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const reportDate = items[0].json.report_date;\nconst mtdStart = items[0].json.mtd_start;\nconst query = `SELECT DATE_FORMAT(event_date,'%Y-%m-%d') AS report_date, TRIM(agent_name) AS agent, SUM(CASE WHEN status<>'Logout' THEN duration_sec ELSE 0 END) AS login_sec, SUM(CASE WHEN status IN ('Short Break','Meal') THEN duration_sec ELSE 0 END) AS break_sec, '{reportDate}' AS target_date, 'cs' AS _src FROM calls.login_events WHERE service_id=2023 AND event_date BETWEEN '{mtdStart}' AND '{reportDate}' GROUP BY event_date, agent_name`\n  .replace(/\\{reportDate\\}/g, reportDate)\n  .replace(/\\{mtdStart\\}/g, mtdStart);\nreturn [{ json: { query, report_date: reportDate, mtd_start: mtdStart } }];"
+      },
+      "id": "0d2a402e-b939-4802-a392-3ea67b4cff06",
+      "name": "Build Combined Summary Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2448,
+        1792
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "id": "f1ae1463-66df-4f51-a0e4-677a0bd107fe",
+      "name": "Exec Combined Summary",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -2224,
+        1792
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst reportDate = items[0].json.report_date;\nconst mtdStart = items[0].json.mtd_start;\nconst query = `SELECT DATE_FORMAT(call_date,'%Y-%m-%d') AS report_date, received_by AS agent, SUM(handle_time_sec) AS handling_sec, COUNT(*) AS calls_handled, '{reportDate}' AS target_date, 'cdr' AS _src FROM calls.call_disposition WHERE service_id=2023 AND call_date BETWEEN '{mtdStart}' AND '{reportDate}' GROUP BY call_date, received_by`\n  .replace(/\\{reportDate\\}/g, reportDate)\n  .replace(/\\{mtdStart\\}/g, mtdStart);\nreturn [{ json: { query, report_date: reportDate, mtd_start: mtdStart } }];\n"
+      },
+      "id": "528606e0-4942-4d0f-bf1d-6f01bf5ab77a",
+      "name": "Build CDR Handling Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2448,
+        1936
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "id": "22f0b2da-0e70-49c8-9002-d92023c2edf9",
+      "name": "Exec CDR Handling",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -2224,
+        1936
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst reportDate = items[0].json.report_date;\nconst mtdStart = items[0].json.mtd_start;\nconst query = `SELECT report_date, agent_name AS agent, SUM(downtime_sec) AS downtime_sec, '{reportDate}' AS target_date, 'dt' AS _src FROM (SELECT DATE_FORMAT(at.report_date,'%Y-%m-%d') AS report_date, TRIM(at.agent_name) AS agent_name, at.downtime_duration_sec AS downtime_sec FROM calls.activity_tracker at WHERE at.service_id=2023 AND at.type='Downtime' AND at.report_date BETWEEN '{mtdStart}' AND '{reportDate}' UNION ALL SELECT DATE_FORMAT(le.event_date,'%Y-%m-%d') AS report_date, TRIM(le.agent_name) AS agent_name, le.duration_sec AS downtime_sec FROM calls.login_events le WHERE le.service_id=2023 AND le.event_date BETWEEN '{mtdStart}' AND '{reportDate}' AND le.status IN (LEFT('Application / Portal Issue',LENGTH(le.status)),LEFT('Calling / Telephony Issue',LENGTH(le.status)),LEFT('System / Network Connectivity Issue',LENGTH(le.status)),LEFT('Power / Electricity Issue',LENGTH(le.status)),LEFT('External / Other',LENGTH(le.status))) AND NOT EXISTS (SELECT 1 FROM calls.activity_tracker at2 WHERE at2.service_id=le.service_id AND at2.agent_name=le.agent_name AND at2.type='Downtime' AND at2.report_date=le.event_date AND at2.downtime_duration_sec=le.duration_sec) ) x GROUP BY report_date, agent_name`\n  .replace(/\\{reportDate\\}/g, reportDate)\n  .replace(/\\{mtdStart\\}/g, mtdStart);\nreturn [{ json: { query, report_date: reportDate, mtd_start: mtdStart } }];\n"
+      },
+      "id": "cbd69077-5d63-4905-a053-8243d5f138d6",
+      "name": "Build Downtime Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2448,
+        2080
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "id": "e148aedf-4434-4566-baf3-3125a09809d3",
+      "name": "Exec Downtime",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -2224,
+        2080
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst reportDate = items[0].json.report_date;\nconst mtdStart = items[0].json.mtd_start;\nconst query = `SELECT DATE_FORMAT(report_date,'%Y-%m-%d') AS report_date, agent_name AS agent, COALESCE(nch,0) AS nch, COALESCE(bg,0) AS bg, COALESCE(pending_nch,0) AS pending_nch, COALESCE(pending_bg,0) AS pending_bg, COALESCE(review_removed,0) AS review_removed, '{reportDate}' AS target_date, 'nb' AS _src FROM calls.ondc_nch_bg_review_tracker WHERE report_date BETWEEN '{mtdStart}' AND '{reportDate}'`\n  .replace(/\\{reportDate\\}/g, reportDate)\n  .replace(/\\{mtdStart\\}/g, mtdStart);\nreturn [{ json: { query, report_date: reportDate, mtd_start: mtdStart } }];\n"
+      },
+      "id": "886099de-e051-49d0-adeb-306373aa475c",
+      "name": "Build NCH BG Tracker Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2448,
+        2352
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "id": "d68205c8-2b5d-4984-ad13-1aba497e8a6c",
+      "name": "Exec NCH BG Tracker",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -2224,
+        2352
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst ROSTER = ['Asha Yadav','Sahil K','Shweta Kumari','Manjur','Sahil D','MD Nizam Mansoori','Hitesh Lalwani','Vidhaan Thakur','Granthana Das'];\nconst SHIFT_SEC = 9*3600;\nconst AVG_TASK_TIME_SEC = 4*60+30;\n\n// known fake-name aliases per real agent (same 9-pair mapping used in Parse Chatbot Metrics),\n// needed because AP_Harvinder/Pendency/Unique Tickets historically grouped by the\n// raw Salesforce login name instead of the real name, same bug as Chatbot had.\nconst ALIASES = {\n  'asha yadav': ['arpita k'],\n  'shweta kumari': ['mohini mishra','mohini m'],\n  'sahil d': ['rohit mishra','rohit m'],\n  'sahil k': ['sunny singh','sunny s'],\n  'manjur': ['abhay tiwari','abhay t'],\n  'harvinder singh': ['harvinder s'],\n  'vidhaan thakur': ['vidhaan t'],\n  'hitesh lalwani': ['hitesh l'],\n  'granthana das': ['granthana d']\n};\n\nfunction norm(s){ return String(s||'').trim().toLowerCase(); }\nfunction matchKeys(agentDisplay){\n  const key = norm(agentDisplay);\n  return [key, ...(ALIASES[key]||[])];\n}\nfunction hhmmss(sec){\n  if (sec == null || isNaN(sec)) return '';\n  sec = Math.round(sec);\n  const neg = sec < 0;\n  sec = Math.abs(sec);\n  const h = Math.floor(sec/3600), m = Math.floor((sec%3600)/60), s = sec%60;\n  return (neg?'-':'') + String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');\n}\nfunction parseHour(dt) {\n  const m = String(dt || '').match(/,\\s*(\\d{1,2}):(\\d{2})\\s*(am|pm)/i);\n  if (!m) return null;\n  let h = parseInt(m[1], 10);\n  const ampm = m[3].toLowerCase();\n  if (ampm === 'pm' && h !== 12) h += 12;\n  if (ampm === 'am' && h === 12) h = 0;\n  return h;\n}\nfunction bucketLabel(h) {\n  if (h == null) return null;\n  return `${h} to ${(h+1)%24}`;\n}\n\nconst all = items.map(i => i.json);\nconst targetDate = (all.find(r => r.target_date) || {}).target_date;\nconst mtdStart = targetDate ? targetDate.slice(0,8) + '01' : '';\nconst cs = all.filter(r => r._src === 'cs');\nconst cdr = all.filter(r => r._src === 'cdr');\nconst tr = all.filter(r => r._src === 'tr');\nconst dt = all.filter(r => r._src === 'dt');\nconst chat = all.filter(r => r._src === 'chat');\nconst caseEmailRows = all.filter(r => r._src === 'case');\nconst nb = all.filter(r => r._src === 'nb');\nconst ut = all.filter(r => r._src === 'ut');\nconst pm = all.filter(r => r._src === 'pm');\nconst ts = all.filter(r => r._src === 'ts');\n\nfunction buildBlock(rows_cs, rows_cdr, rows_dt, rows_chat, rows_case, rows_nb, rows_tr) {\n  return ROSTER.map(agentDisplay => {\n    const keys = matchKeys(agentDisplay);\n    const inKeys = r => keys.includes(norm(r.agent));\n\n    const csRows = rows_cs.filter(inKeys);\n    const cdrRows = rows_cdr.filter(inKeys);\n    const dtRows = rows_dt.filter(inKeys);\n    const chatRows = rows_chat.filter(r => norm(r.agent) === norm(agentDisplay));\n    const caseRows = rows_case.filter(inKeys);\n    const nbRows = rows_nb.filter(inKeys);\n    const trRows = rows_tr.filter(inKeys);\n\n    const loginSec = csRows.reduce((s,r)=>s+Number(r.login_sec||0),0);\n    const breakSec = csRows.reduce((s,r)=>s+Number(r.break_sec||0),0);\n    const trainingSec = trRows.reduce((s,r)=>s+Number(r.training_sec||0),0);\n    const callsHandled = cdrRows.reduce((s,r)=>s+Number(r.calls_handled||0),0);\n    const totalHandlingSec = cdrRows.reduce((s,r)=>s+Number(r.handling_sec||0),0);\n    const downtimeSec = dtRows.reduce((s,r)=>s+Number(r.downtime_sec||0),0);\n\n    const chatChats = chatRows.reduce((s,r)=>s+Number(r.chat_chats||0),0);\n    const caseEmail = caseRows.reduce((s,r)=>s+Number(r.case_email_count||0),0);\n    let wtSum = 0, wtCount = 0;\n    chatRows.forEach(r => { if (r.avg_aht != null && r.chat_chats) { wtSum += (r.avg_aht*60) * r.chat_chats; wtCount += r.chat_chats; } });\n    const avgChatSec = wtCount > 0 ? wtSum / wtCount : 0;\n\n    const ticketsConversation = caseEmail;\n    const avgTaskSec = AVG_TASK_TIME_SEC;\n\n    const availableSec = loginSec - (breakSec + downtimeSec + trainingSec);\n\n    const chatLoadSec = chatChats * avgChatSec;\n    const freeSec = availableSec - totalHandlingSec - (ticketsConversation * avgTaskSec);\n    let concurrency = '';\n    if (chatChats > 0 && freeSec > 0) {\n      concurrency = Math.max(1, Math.round((chatLoadSec / freeSec) * 100) / 100);\n    }\n    const chatTermSec = concurrency ? (chatLoadSec / concurrency) : 0;\n    const productiveSec = totalHandlingSec + (ticketsConversation * avgTaskSec) + chatTermSec;\n    const nonOpSec = breakSec + downtimeSec;\n    const utilization = availableSec > 0 ? ((productiveSec + trainingSec) / availableSec) : '';\n\n    return {\n      agent: agentDisplay,\n      shiftHours: hhmmss(SHIFT_SEC),\n      loginHours: hhmmss(loginSec),\n      breakHours: hhmmss(breakSec),\n      systemDowntime: hhmmss(downtimeSec),\n      training: hhmmss(trainingSec),\n      availableHours: hhmmss(availableSec),\n      productiveHours: hhmmss(productiveSec),\n      nonOperationalTime: hhmmss(nonOpSec),\n      callsHandled,\n      totalHandlingTime: hhmmss(totalHandlingSec),\n      ticketsConversation,\n      avgTaskTime: hhmmss(avgTaskSec),\n      chatConversation: chatChats,\n      avgChatTime: hhmmss(avgChatSec),\n      concurrency,\n      utilizationPct: utilization === '' ? '' : (utilization*100).toFixed(1)+'%',\n      nch: nbRows.reduce((s,r)=>s+Number(r.nch||0),0),\n      bg: nbRows.reduce((s,r)=>s+Number(r.bg||0),0),\n      pendingNch: nbRows.reduce((s,r)=>s+Number(r.pending_nch||0),0),\n      pendingBg: nbRows.reduce((s,r)=>s+Number(r.pending_bg||0),0),\n      reviewRemoved: nbRows.reduce((s,r)=>s+Number(r.review_removed||0),0)\n    };\n  });\n}\n\nconst dayRows_cs = cs.filter(r => r.report_date === targetDate);\nconst dayRows_cdr = cdr.filter(r => r.report_date === targetDate);\nconst dayRows_dt = dt.filter(r => r.report_date === targetDate);\nconst dayRows_chat = chat.filter(r => r.report_date === targetDate);\nconst dayRows_case = caseEmailRows.filter(r => r.report_date === targetDate);\nconst dayRows_nb = nb.filter(r => r.report_date === targetDate);\nconst dayRows_tr = tr.filter(r => r.report_date === targetDate);\n\nconst dayBlock = buildBlock(dayRows_cs, dayRows_cdr, dayRows_dt, dayRows_chat, dayRows_case, dayRows_nb, dayRows_tr);\nconst mtdBlock = buildBlock(cs, cdr, dt, chat, caseEmailRows, nb, tr);\n\nfunction computeTotals(block) {\n  const totalCalls = block.reduce((s,r)=>s+Number(r.callsHandled||0),0);\n  const totalTickets = block.reduce((s,r)=>s+Number(r.ticketsConversation||0),0);\n  const totalChats = block.reduce((s,r)=>s+Number(r.chatConversation||0),0);\n  let totalHandlingSec = 0;\n  block.forEach(r => {\n    const parts = (r.totalHandlingTime||'00:00:00').split(':').map(Number);\n    totalHandlingSec += parts[0]*3600 + parts[1]*60 + parts[2];\n  });\n  const overallAhtSec = totalCalls > 0 ? totalHandlingSec / totalCalls : 0;\n  const top = block\n    .map(r => ({ agent: r.agent, score: (r.callsHandled||0) + (r.ticketsConversation||0) + (r.chatConversation||0) }))\n    .sort((a,b) => b.score - a.score)\n    .slice(0,2);\n  const totalAvailableSec = block.reduce((s,r)=>{\n    const parts = (r.availableHours||'00:00:00').split(':').map(Number);\n    return s + (parts[0]*3600+parts[1]*60+parts[2]);\n  },0);\n  const totalProductiveSec = block.reduce((s,r)=>{\n    const parts = (r.productiveHours||'00:00:00').split(':').map(Number);\n    return s + (parts[0]*3600+parts[1]*60+parts[2]);\n  },0);\n  const totalTrainingSec = block.reduce((s,r)=>{\n    const parts = (r.training||'00:00:00').split(':').map(Number);\n    return s + (parts[0]*3600+parts[1]*60+parts[2]);\n  },0);\n  const overallUtilization = totalAvailableSec > 0 ? (((totalProductiveSec+totalTrainingSec)/totalAvailableSec)*100).toFixed(0)+'%' : '';\n  return {\n    totalCalls, totalTickets, totalChats,\n    overallAht: hhmmss(overallAhtSec),\n    fcr: '100%', sla: '100%',\n    topPerformers: top,\n    overallUtilization\n  };\n}\n\nconst dayTotals = computeTotals(dayBlock);\nconst mtdTotals = computeTotals(mtdBlock);\n\nconst dayRows_ut = ut.filter(r => r.report_date === targetDate);\nconst hourlyBucketSet = new Set();\ndayRows_ut.forEach(r => { const b = bucketLabel(parseHour(r.date_time_opened)); if (b) hourlyBucketSet.add(b); });\nconst hourlyBuckets = Array.from(hourlyBucketSet).sort((a,b) => parseInt(a) - parseInt(b));\nconst hourlyBlock = ROSTER.map(agentDisplay => {\n  const keys = matchKeys(agentDisplay);\n  const rows = dayRows_ut.filter(r => keys.includes(norm(r.agent)));\n  const counts = {};\n  hourlyBuckets.forEach(b => { counts[b] = 0; });\n  rows.forEach(r => {\n    const b = bucketLabel(parseHour(r.date_time_opened));\n    if (b) counts[b] = (counts[b]||0) + 1;\n  });\n  const total = Object.values(counts).reduce((s,v)=>s+v,0);\n  return { agent: agentDisplay, counts, total };\n}).filter(r => r.total > 0);\n\n\nfunction buildParameters(rows_pm, rows_chat, block) {\n  const nchBg = block.reduce((s,r)=>s+(r.nch||0)+(r.bg||0),0);\n  const pendingNchBg = block.reduce((s,r)=>s+(r.pendingNch||0)+(r.pendingBg||0),0);\n  const reviewsRemoved = block.reduce((s,r)=>s+Number(r.reviewRemoved||0),0);\n\n  const totalHandledCalls = rows_pm.reduce((s,r)=>s+Number(r.ib_answered||0),0) + rows_pm.reduce((s,r)=>s+Number(r.ob_dialed||0),0);\n  const ibAnswered = rows_pm.reduce((s,r)=>s+Number(r.ib_answered||0),0);\n  const obDialed = rows_pm.reduce((s,r)=>s+Number(r.ob_dialed||0),0);\n  const missedAgentQueue = rows_pm.reduce((s,r)=>s+Number(r.missed_agent_queue||0),0);\n  const ibHandleSec = rows_pm.reduce((s,r)=>s+Number(r.ib_handle_sec||0),0);\n  const obHandleSec = rows_pm.reduce((s,r)=>s+Number(r.ob_handle_sec||0),0);\n  const obAnswered = rows_pm.reduce((s,r)=>s+Number(r.ob_answered||0),0);\n  const ahtInboundSec = ibAnswered > 0 ? ibHandleSec/ibAnswered : 0;\n  const ahtOutboundSec = obAnswered > 0 ? obHandleSec/obAnswered : 0;\n  const ahtTicketsSec = 3*60;\n  const wrapUpSec = 60;\n\n  const uniqueHandledChat = rows_chat.reduce((s,r)=>s+Number(r.chat_chats||0),0);\n\n  const chatWtVals = rows_chat.filter(r => r.avg_wt != null).map(r => r.avg_wt * 60);\n  const avgChatWaitSec = chatWtVals.length ? (chatWtVals.reduce((s,v)=>s+v,0)/chatWtVals.length) : 0;\n\n  const chatAhtVals = rows_chat.filter(r => r.avg_aht != null && r.chat_chats > 0).map(r => r.avg_aht * 60);\n  const ahtChatSec = chatAhtVals.length ? (chatAhtVals.reduce((s,v)=>s+v,0)/chatAhtVals.length) : 0;\n\n  const ahtOverallSec = (ahtInboundSec + ahtOutboundSec) / 2;\n  const avgTimePerContactSec = ahtOverallSec + wrapUpSec;\n\n  return {\n    totalHandledCalls, ibAnswered, obDialed, missedAgentQueue, uniqueHandledChat,\n    nchBg, pendingNchBg, reviewsRemoved,\n    callsTicketsChat: totalHandledCalls + uniqueHandledChat + nchBg,\n    ahtInbound: hhmmss(ahtInboundSec),\n    ahtOutbound: hhmmss(ahtOutboundSec),\n    ahtTickets: hhmmss(ahtTicketsSec),\n    ahtChat: hhmmss(ahtChatSec),\n    ahtOverall: hhmmss(ahtOverallSec),\n    wrapUpTime: hhmmss(wrapUpSec),\n    avgTimePerContact: hhmmss(avgTimePerContactSec),\n    avgChatWaitTime: hhmmss(avgChatWaitSec),\n    fcr: '100%', sla: '100%'\n  };\n}\n\nconst dayRows_pm = pm.filter(r => r.report_date === targetDate);\nconst dayParameters = buildParameters(dayRows_pm, dayRows_chat, dayBlock);\nconst mtdParameters = buildParameters(pm, chat, mtdBlock);\n\nconst STATUS_BUCKETS = ['New','Pending at Seller Side','Pending from Customer Side','Pending at Agent','Re-Open','Pending from Digihaat Tech','Pending at Digihaat Business','New Assigned'];\nfunction dedupLatestByCase(rows) {\n  const latest = {};\n  rows.forEach(r => {\n    const key = r.case_number;\n    if (!latest[key] || r.report_date > latest[key].report_date) latest[key] = r;\n  });\n  return Object.values(latest);\n}\nfunction buildTicketStatus(rows) {\n  const deduped = dedupLatestByCase(rows);\n  const counts = {};\n  STATUS_BUCKETS.forEach(s => { counts[s] = 0; });\n  let other = 0;\n  deduped.forEach(r => {\n    if (STATUS_BUCKETS.includes(r.status)) counts[r.status] += 1;\n    else other += 1;\n  });\n  const totalPending = deduped.length;\n  return { counts, other, totalPending };\n}\nconst dayRows_ts = ts.filter(r => r.report_date === targetDate);\nconst dayTicketStatus = buildTicketStatus(dayRows_ts);\nconst mtdTicketStatus = buildTicketStatus(ts);\n\nfunction buildOrderRatio(rows) {\n  const totalTickets = rows.length;\n  const uniqueOrders = new Set(rows.map(r => r.order_no).filter(Boolean)).size;\n  const ratio = totalTickets > 0 ? (uniqueOrders/totalTickets) : '';\n  return { totalTickets, uniqueOrders, ratio: ratio === '' ? '' : (ratio*100).toFixed(1)+'%' };\n}\nconst dayOrderRatio = buildOrderRatio(dayRows_ut);\nconst mtdOrderRatio = buildOrderRatio(ut);\ndayParameters.chatVsUniqueOrder = dayOrderRatio.ratio;\nmtdParameters.chatVsUniqueOrder = mtdOrderRatio.ratio;\n\nreturn [{ json: { target_date: targetDate, mtd_start: mtdStart, dayBlock, mtdBlock, dayTotals, mtdTotals, hourlyBuckets, hourlyBlock, dayParameters, mtdParameters, dayTicketStatus, mtdTicketStatus } }];\n"
+      },
+      "id": "fe800557-3dcd-4a02-a742-a84ac9cb4fac",
+      "name": "Aggregate Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -816,
+        1968
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst data = items[0].json;\nconst targetDate = data.target_date;\nconst mtdStart = data.mtd_start;\nconst dayBlock = data.dayBlock;\nconst mtdBlock = data.mtdBlock;\nconst dayTotals = data.dayTotals;\nconst mtdTotals = data.mtdTotals;\nconst hourlyBuckets = data.hourlyBuckets || [];\nconst hourlyBlock = data.hourlyBlock || [];\nconst dayParameters = data.dayParameters || {};\nconst mtdParameters = data.mtdParameters || {};\nconst dayTicketStatus = data.dayTicketStatus || { counts:{}, other:0, totalPending:0 };\nconst mtdTicketStatus = data.mtdTicketStatus || { counts:{}, other:0, totalPending:0 };\n\nconst RECIPIENT_FIRST_NAME = 'Manik';\n\nfunction esc(v){ return (v===undefined||v===null) ? '' : String(v); }\nfunction firstName(full){ return String(full||'').trim().split(' ')[0]; }\n\nconst MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];\nfunction longDate(iso) {\n  if (!iso) return '';\n  const [y,m,d] = iso.split('-').map(Number);\n  return `${d} ${MONTHS[m-1]} ${y}`;\n}\nfunction shortDate(iso) {\n  if (!iso) return '';\n  const [y,m,d] = iso.split('-');\n  return `${d}-${m}-${y}`;\n}\n\nfunction parseHMS(str) {\n  const parts = (str||'00:00:00').split(':').map(Number);\n  return parts[0]*3600 + parts[1]*60 + parts[2];\n}\n\nfunction renderTable(rows, dateLabel, isMtd) {\n  const headers = ['Agent Name','Shift Hours','Login Hours','Break Hours','System Downtime','Training','Available Hours','Productive Hours','Non Operational time','Calls Handled','Total Handling Time (Calls)','Tickets Conversation','Avg Task time (Tickets)','Chat Conversation','Avg Chat Time','Concurrency','Utilization %','Remarks'];\n  let html = `<table style=\"border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:12px;white-space:nowrap;\" border=\"1\" cellpadding=\"4\">`;\n  html += isMtd\n    ? `<tr style=\"background:#f6b26b;font-weight:bold;\"><td colspan=\"${headers.length}\">${esc(dateLabel)}</td></tr>`\n    : `<tr style=\"background:#f6b26b;font-weight:bold;\"><td colspan=\"6\">${esc(dateLabel)}</td><td></td><td style=\"background:#fff2cc;\">Start Date</td><td style=\"background:#fff2cc;\">${shortDate(mtdStart)}</td><td colspan=\"9\"></td></tr>`;\n  html += '<tr style=\"background:#cfe2f3;font-weight:bold;\">' + headers.map(h=>`<td style=\"white-space:nowrap;\">${h}</td>`).join('') + '</tr>';\n  let totals = { login:0, brk:0, down:0, training:0, avail:0, prod:0, nonOp:0, calls:0, handling:0, tickets:0, chats:0 };\n  rows.forEach(r => {\n    const loginSec = parseHMS(r.loginHours);\n    const breakSec = parseHMS(r.breakHours);\n    const isLeave = loginSec === 0;\n    const remarks = isLeave ? 'Leave' : '';\n    const loginCellStyle = loginSec > 9*3600 ? 'background:#d9ead3;' : '';\n    const breakCellStyle = (!isMtd && breakSec > 3600) ? 'background:#f4cccc;' : '';\n    totals.login += loginSec;\n    totals.brk += breakSec;\n    totals.down += parseHMS(r.systemDowntime);\n    totals.training += parseHMS(r.training);\n    totals.avail += parseHMS(r.availableHours);\n    totals.prod += parseHMS(r.productiveHours);\n    totals.nonOp += parseHMS(r.nonOperationalTime);\n    totals.calls += (r.callsHandled||0);\n    totals.handling += parseHMS(r.totalHandlingTime);\n    totals.tickets += (r.ticketsConversation||0);\n    totals.chats += (r.chatConversation||0);\n    html += `<tr>` +\n      `<td>${esc(r.agent)}</td>` +\n      `<td>${esc(r.shiftHours)}</td>` +\n      `<td style=\"${loginCellStyle}\">${esc(r.loginHours)}</td>` +\n      `<td style=\"${breakCellStyle}\">${esc(r.breakHours)}</td>` +\n      `<td>${esc(r.systemDowntime)}</td>` +\n      `<td>${esc(r.training)}</td>` +\n      `<td>${esc(r.availableHours)}</td>` +\n      `<td>${esc(r.productiveHours)}</td>` +\n      `<td>${esc(r.nonOperationalTime)}</td>` +\n      `<td>${esc(r.callsHandled)}</td>` +\n      `<td>${esc(r.totalHandlingTime)}</td>` +\n      `<td>${esc(r.ticketsConversation)}</td>` +\n      `<td>${esc(r.avgTaskTime)}</td>` +\n      `<td>${esc(r.chatConversation)}</td>` +\n      `<td>${esc(r.avgChatTime)}</td>` +\n      `<td>${esc(r.concurrency)}</td>` +\n      `<td>${esc(r.utilizationPct)}</td>` +\n      `<td>${esc(remarks)}</td>` +\n    '</tr>';\n  });\n  function hhmmss(sec){ sec = Math.round(sec); const h=Math.floor(sec/3600), m=Math.floor((sec%3600)/60), s=sec%60; return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0'); }\n  const totalUtil = totals.avail > 0 ? (((totals.prod + totals.training) / totals.avail) * 100).toFixed(1) + '%' : '';\n  html += `<tr style=\"background:#cfe2f3;font-weight:bold;\">` +\n    `<td>Total</td><td></td>` +\n    `<td>${hhmmss(totals.login)}</td>` +\n    `<td>${hhmmss(totals.brk)}</td>` +\n    `<td>${hhmmss(totals.down)}</td>` +\n    `<td>${hhmmss(totals.training)}</td>` +\n    `<td>${hhmmss(totals.avail)}</td>` +\n    `<td>${hhmmss(totals.prod)}</td>` +\n    `<td>${hhmmss(totals.nonOp)}</td>` +\n    `<td>${totals.calls}</td>` +\n    `<td>${hhmmss(totals.handling)}</td>` +\n    `<td>${totals.tickets}</td>` +\n    `<td></td>` +\n    `<td>${totals.chats}</td>` +\n    `<td></td><td></td>` +\n    `<td>${totalUtil}</td><td></td>` +\n  '</tr>';\n  html += '</table>';\n  return html;\n}\n\nfunction renderNchBg(rows, title) {\n  let html = `<table style=\"border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:12px;margin-top:10px;\" border=\"1\" cellpadding=\"4\">`;\n  html += `<tr style=\"background:#f4cccc;font-weight:bold;\"><td colspan=\"6\">${esc(title)}</td></tr>`;\n  html += '<tr style=\"background:#f4cccc;font-weight:bold;\"><td>Agent</td><td>NCH</td><td>BG</td><td>Pending NCH</td><td>Pending BG</td><td>Reviews Removed</td></tr>';\n  rows.forEach(r => {\n    html += `<tr><td>${esc(r.agent)}</td><td>${esc(r.nch)}</td><td>${esc(r.bg)}</td><td>${esc(r.pendingNch)}</td><td>${esc(r.pendingBg)}</td><td>${esc(r.reviewRemoved)}</td></tr>`;\n  });\n  html += '</table>';\n  return html;\n}\n\nfunction renderHourlyTable() {\n  if (!hourlyBlock.length) return '';\n  let html = `<table style=\"border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:12px;margin-top:10px;\" border=\"1\" cellpadding=\"4\">`;\n  html += `<tr style=\"background:#d9ead3;font-weight:bold;\"><td colspan=\"${hourlyBuckets.length+2}\">Hourly - Unique Ticket by Agent - ${esc(targetDate)}</td></tr>`;\n  html += '<tr style=\"background:#d9ead3;font-weight:bold;\"><td>Agent</td>' + hourlyBuckets.map(b=>`<td>${b}</td>`).join('') + '<td>Total</td></tr>';\n  hourlyBlock.forEach(r => {\n    html += '<tr><td>' + esc(r.agent) + '</td>' + hourlyBuckets.map(b=>`<td>${esc(r.counts[b])}</td>`).join('') + '<td>' + esc(r.total) + '</td></tr>';\n  });\n  html += '</table>';\n  return html;\n}\n\nfunction renderParameters() {\n  const rows = [\n    ['Calls/Tickets/Chat Handled', mtdParameters.callsTicketsChat, dayParameters.callsTicketsChat],\n    ['Total Handled Calls', mtdParameters.totalHandledCalls, dayParameters.totalHandledCalls],\n    ['Inbound Calls Answered', mtdParameters.ibAnswered, dayParameters.ibAnswered],\n    ['Outbound Calls Dialed', mtdParameters.obDialed, dayParameters.obDialed],\n    ['Unique Handled Chat', mtdParameters.uniqueHandledChat, dayParameters.uniqueHandledChat],\n    ['NCH / BG', mtdParameters.nchBg, dayParameters.nchBg],\n    ['Pending NCH / BG', mtdParameters.pendingNchBg, dayParameters.pendingNchBg],\n    ['No. of Reviews Removed', mtdParameters.reviewsRemoved, dayParameters.reviewsRemoved],\n    ['Missed Calls (Agent + Queue)', mtdParameters.missedAgentQueue, dayParameters.missedAgentQueue],\n    ['AHT (Inbound)', mtdParameters.ahtInbound, dayParameters.ahtInbound],\n    ['AHT (Outbound)', mtdParameters.ahtOutbound, dayParameters.ahtOutbound],\n    ['AHT (Tickets)', mtdParameters.ahtTickets, dayParameters.ahtTickets],\n    ['AHT (Chat)', mtdParameters.ahtChat, dayParameters.ahtChat],\n    ['Average Handle Time (AHT)', mtdParameters.ahtOverall, dayParameters.ahtOverall],\n    ['Avg Wrap-up Time', mtdParameters.wrapUpTime, dayParameters.wrapUpTime],\n    ['Avg Time per Call/Ticket (talk+hold+wrap-up)', mtdParameters.avgTimePerContact, dayParameters.avgTimePerContact],\n    ['First Call Resolution (FCR) - IB Calls', mtdParameters.fcr, dayParameters.fcr],\n    ['SLA % (Calls)', mtdParameters.sla, dayParameters.sla],\n    ['Avg In-Chat Response/Wait Time', mtdParameters.avgChatWaitTime, dayParameters.avgChatWaitTime],\n    ['Chat vs. Unique Order', mtdParameters.chatVsUniqueOrder, dayParameters.chatVsUniqueOrder]\n  ];\n  let html = `<table style=\"border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:12px;margin-top:10px;\" border=\"1\" cellpadding=\"4\">`;\n  html += `<tr style=\"background:#fff2cc;font-weight:bold;\"><td colspan=\"3\">Parameters</td></tr>`;\n  html += `<tr style=\"background:#fff2cc;font-weight:bold;\"><td>Metric</td><td>MTD</td><td>${esc(targetDate)}</td></tr>`;\n  rows.forEach(r => {\n    html += `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`;\n  });\n  html += '</table>';\n  return html;\n}\n\nfunction renderTicketStatus() {\n  const statusLabels = ['New','Pending at Seller Side','Pending from Customer Side','Pending at Agent','Re-Open','Pending from Digihaat Tech','Pending at Digihaat Business','New Assigned'];\n  let html = `<table style=\"border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:12px;margin-top:10px;\" border=\"1\" cellpadding=\"4\">`;\n  html += `<tr style=\"background:#d9d2e9;font-weight:bold;\"><td colspan=\"3\">Ticket Status</td></tr>`;\n  html += `<tr style=\"background:#d9d2e9;font-weight:bold;\"><td>Status</td><td>MTD</td><td>${esc(targetDate)}</td></tr>`;\n  html += `<tr><td><b>Pending (Total, latest status)</b></td><td><b>${esc(mtdTicketStatus.totalPending)}</b></td><td><b>${esc(dayTicketStatus.totalPending)}</b></td></tr>`;\n  statusLabels.forEach(s => {\n    html += `<tr><td>${esc(s)}</td><td>${esc(mtdTicketStatus.counts[s])}</td><td>${esc(dayTicketStatus.counts[s])}</td></tr>`;\n  });\n  html += `<tr><td>Other (On Hold / Escalated / Critical)</td><td>${esc(mtdTicketStatus.other)}</td><td>${esc(dayTicketStatus.other)}</td></tr>`;\n  html += '</table>';\n  html += '<p style=\"font-size:11px;color:#666;\">Note: \"Complete\" status is not shown here — it is not captured by the Pendency source, which only ever exports currently-pending tickets.</p>';\n  return html;\n}\n\nfunction renderHighlights() {\n  const top = dayTotals.topPerformers.map(t => `${firstName(t.agent)} (${t.score})`).join(', ');\n  return `\n    <ul>\n      <li><b>Utilization:</b> ${esc(dayTotals.overallUtilization)} (Team Productivity is Add Value)</li>\n      <li><b>MTD Report Agent wise</b> - added in the below table with Avg chat handled count.</li>\n      <li><b>Volume Handled:</b> ${esc(dayTotals.totalCalls)} Calls | ${esc(dayTotals.totalTickets)} Tickets | ${esc(dayTotals.totalChats)} Chats</li>\n      <li><b>Efficiency MTD:</b> AHT: ${esc(mtdTotals.overallAht)} | FCR: ${esc(mtdTotals.fcr)} | SLA: ${esc(mtdTotals.sla)} (Calls)</li>\n      <li><b>Top Performers(in Productivity):</b> ${top}</li>\n      <li>We have completed CSAT data till \"Add Date\".</li>\n      <li>\"More points if any\"</li>\n    </ul>\n  `;\n}\n\nconst html = `\n<div>\n  <p>Hi ${esc(RECIPIENT_FIRST_NAME)},</p>\n  <p><b>Daily Operations Highlight Report- ${esc(longDate(targetDate))}</b></p>\n  ${renderHighlights()}\n  ${renderTable(dayBlock, shortDate(targetDate), false)}\n  <br/>\n  ${renderTable(mtdBlock, 'MTD Report', true)}\n  <br/>\n  ${renderNchBg(dayBlock, 'NCH / BG / Review Tracker - ' + targetDate)}\n  <br/>\n  ${renderHourlyTable()}\n  <br/>\n  ${renderParameters()}\n  <br/>\n  ${renderTicketStatus()}\n  <br/>\n  <p>\n    <b>Harvinder Singh</b><br/>\n    E: harvinder@openmind.in<br/>\n    M: +917838003686\n  </p>\n</div>\n`;\n\nreturn [{ json: { html, target_date: targetDate, subject: `Productivity Report ${targetDate}` } }];\n"
+      },
+      "id": "6c28f18c-0e60-4fc2-9576-a363c8f05e18",
+      "name": "Render HTML Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -592,
+        1968
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "harvinder@openmind.in, deepansh@openmind.in",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false,
+          "ccList": "inder@openmind.in, amandeep@openmind.in"
+        }
+      },
+      "id": "c55760b3-ee89-4642-97b4-80a21f25d0ae",
+      "name": "Send Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        -368,
+        1968
+      ],
+      "webhookId": "afd155e8-54c0-418d-8214-9b948ae4e710",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "IjT0XqiD4hWI7zh2",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const reportDate = items[0].json.report_date;\nconst mtdStart = items[0].json.mtd_start;\nconst query = `SELECT DATE_FORMAT(report_date,'%Y-%m-%d') AS report_date, case_owner AS agent, date_time_opened, order_no, case_number, '{reportDate}' AS target_date, 'ut' AS _src FROM calls.ondc_raw_unique_tickets WHERE report_date BETWEEN '{mtdStart}' AND '{reportDate}'`\n  .replace(/\\{reportDate\\}/g, reportDate)\n  .replace(/\\{mtdStart\\}/g, mtdStart);\nreturn [{ json: { query, report_date: reportDate, mtd_start: mtdStart } }];\n"
+      },
+      "id": "5c80ca3f-a3eb-4904-9499-407b1d5dd69a",
+      "name": "Build Unique Tickets Raw Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2224,
+        2736
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "id": "e3070221-3bc3-45bd-af1d-0c394b5d0fe8",
+      "name": "Exec Unique Tickets Raw",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -2016,
+        2736
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const reportDate = items[0].json.report_date;\nconst mtdStart = items[0].json.mtd_start;\nconst query = `SELECT DATE_FORMAT(call_date,'%Y-%m-%d') AS report_date,\n  SUM(CASE WHEN call_type='INBOUND' AND disposition='Answer' THEN 1 ELSE 0 END) AS ib_answered,\n  SUM(CASE WHEN call_type='OUTBOUND' THEN 1 ELSE 0 END) AS ob_dialed,\n  SUM(CASE WHEN call_type='INBOUND' AND disposition IN ('Agent Missed','Queue Missed') THEN 1 ELSE 0 END) AS missed_agent_queue,\n  SUM(CASE WHEN call_type='INBOUND' AND disposition='Answer' THEN handle_time_sec ELSE 0 END) AS ib_handle_sec,\n  SUM(CASE WHEN call_type='OUTBOUND' AND disposition='Answer' THEN handle_time_sec ELSE 0 END) AS ob_handle_sec,\n  SUM(CASE WHEN call_type='OUTBOUND' AND disposition='Answer' THEN 1 ELSE 0 END) AS ob_answered,\n  '{reportDate}' AS target_date, 'pm' AS _src\nFROM calls.call_disposition\nWHERE service_id=2023 AND call_date BETWEEN '{mtdStart}' AND '{reportDate}'\nGROUP BY call_date`\n  .replace(/\\{reportDate\\}/g, reportDate)\n  .replace(/\\{mtdStart\\}/g, mtdStart);\nreturn [{ json: { query, report_date: reportDate, mtd_start: mtdStart } }];"
+      },
+      "id": "bcff1565-ad57-4e99-a270-23b79a7c29d6",
+      "name": "Build Parameters CDR Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2224,
+        2960
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "id": "2a5579d5-ddcb-4558-95fa-f83ae094a42b",
+      "name": "Exec Parameters CDR",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -2016,
+        2960
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const reportDate = items[0].json.report_date;\nconst mtdStart = items[0].json.mtd_start;\nconst query = `SELECT DATE_FORMAT(report_date,'%Y-%m-%d') AS report_date, case_number, status, '{reportDate}' AS target_date, 'ts' AS _src FROM calls.ondc_raw_pendency WHERE report_date BETWEEN '{mtdStart}' AND '{reportDate}'`\n  .replace(/\\{reportDate\\}/g, reportDate)\n  .replace(/\\{mtdStart\\}/g, mtdStart);\nreturn [{ json: { query, report_date: reportDate, mtd_start: mtdStart } }];\n"
+      },
+      "id": "a2d80d28-0652-441e-91c1-8de10e8d8add",
+      "name": "Build Ticket Status Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2224,
+        3184
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "id": "a2826cee-9c31-49b3-8175-ac94834b4f3b",
+      "name": "Exec Ticket Status",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -2016,
+        3184
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const reportDate = items[0].json.report_date;\nconst mtdStart = items[0].json.mtd_start;\nconst query = `SELECT DATE_FORMAT(report_date,'%Y-%m-%d') AS report_date, agent_mapped AS agent, chats AS chat_chats, avg_wt, avg_aht, '{reportDate}' AS target_date, 'chat' AS _src FROM calls.ondc_raw_chatbot WHERE report_date BETWEEN '{mtdStart}' AND '{reportDate}'`\n  .replace(/\\{reportDate\\}/g, reportDate)\n  .replace(/\\{mtdStart\\}/g, mtdStart);\nreturn [{ json: { query, report_date: reportDate, mtd_start: mtdStart } }];\n"
+      },
+      "id": "e6a94c13-5c0a-4821-920c-944c10ec9327",
+      "name": "Build Chat Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2224,
+        3376
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "id": "d9a15fa9-7dab-496e-9e77-abab56a9e1ef",
+      "name": "Exec Chat",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -2016,
+        3376
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const reportDate = items[0].json.report_date;\nconst mtdStart = items[0].json.mtd_start;\nconst query = `SELECT DATE_FORMAT(modified_date,'%Y-%m-%d') AS report_date, case_last_modified_by AS agent, COUNT(*) AS case_email_count, '{reportDate}' AS target_date, 'case' AS _src FROM calls.ondc_raw_sf_conversation WHERE case_origin_final = 'Email' AND modified_date BETWEEN '{mtdStart}' AND '{reportDate}' GROUP BY modified_date, case_last_modified_by`\n  .replace(/\\{reportDate\\}/g, reportDate)\n  .replace(/\\{mtdStart\\}/g, mtdStart);\nreturn [{ json: { query, report_date: reportDate, mtd_start: mtdStart } }];\n"
+      },
+      "id": "9e728d8a-9099-48c0-9ca0-27ce3bed379e",
+      "name": "Build Case Email Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2224,
+        3536
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "id": "6600c244-beec-4f16-9ab9-93a21284a126",
+      "name": "Exec Case Email",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -2016,
+        3536
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "numberInputs": 10
+      },
+      "id": "4d57152e-e9b9-47d3-bb2c-f75a534aa364",
+      "name": "Merge All Query Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -1344,
+        1840
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const reportDate = items[0].json.report_date;\nconst mtdStart = items[0].json.mtd_start;\nconst query = `SELECT DATE_FORMAT(event_date,'%Y-%m-%d') AS report_date, TRIM(agent_name) AS agent, SUM(duration_sec) AS training_sec, '{reportDate}' AS target_date, 'tr' AS _src FROM calls.login_events WHERE service_id=2023 AND event_date BETWEEN '{mtdStart}' AND '{reportDate}' AND status IN ('Training','Process Training','TL Feedback','Office Activity','HR / Admin','Audit / Quality Feedback','Discussion / Meeting / Guidance') GROUP BY event_date, agent_name`\n  .replace(/\\{reportDate\\}/g, reportDate)\n  .replace(/\\{mtdStart\\}/g, mtdStart);\nreturn [{ json: { query, report_date: reportDate, mtd_start: mtdStart } }];\n"
+      },
+      "id": "1ac0ead8-5ddf-410a-a7c5-015e75630bfe",
+      "name": "Build Training Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2448,
+        2224
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.query }}",
+        "options": {}
+      },
+      "id": "10f636a7-1fdb-4fec-bf3c-c7fb60e99d5e",
+      "name": "Exec Training",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        -2224,
+        2224
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "WxmqiR4rdcTGsGYq",
+          "name": "Calls"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ondc-generate-report",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "bf8bd5a9-4161-4485-840b-81c7ee28b158",
+      "name": "Webhook: Generate Report",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -3456,
+        2384
+      ],
+      "webhookId": "c6f3a2b1-9e4d-4a7c-8b2e-1f0d6a3c9e58"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = (items[0].json && items[0].json.body) || {};\nconst date = body.date || '';\nreturn [{ json: date ? { report_date: date } : {} }];"
+      },
+      "id": "c77987ae-2457-4bf2-a0de-7d8984c61152",
+      "name": "Extract Report Date",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2912,
+        2256
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, report_date: $('Compute Dates').first().json.report_date } }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              }
+            ]
+          }
+        }
+      },
+      "id": "bdd5b317-0bee-4559-9cb7-4e52e7306d9c",
+      "name": "Respond: Report Generated",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -160,
+        2208
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Compute Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Dates": {
+      "main": [
+        [
+          {
+            "node": "Build Combined Summary Query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build CDR Handling Query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Downtime Query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build NCH BG Tracker Query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Unique Tickets Raw Query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Parameters CDR Query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Ticket Status Query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Chat Query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Case Email Query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Training Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Combined Summary Query": {
+      "main": [
+        [
+          {
+            "node": "Exec Combined Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Combined Summary": {
+      "main": [
+        [
+          {
+            "node": "Merge All Query Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build CDR Handling Query": {
+      "main": [
+        [
+          {
+            "node": "Exec CDR Handling",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec CDR Handling": {
+      "main": [
+        [
+          {
+            "node": "Merge All Query Results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Build Downtime Query": {
+      "main": [
+        [
+          {
+            "node": "Exec Downtime",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Downtime": {
+      "main": [
+        [
+          {
+            "node": "Merge All Query Results",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Build NCH BG Tracker Query": {
+      "main": [
+        [
+          {
+            "node": "Exec NCH BG Tracker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec NCH BG Tracker": {
+      "main": [
+        [
+          {
+            "node": "Merge All Query Results",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Aggregate Report": {
+      "main": [
+        [
+          {
+            "node": "Render HTML Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render HTML Report": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Gmail": {
+      "main": [
+        [
+          {
+            "node": "Respond: Report Generated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Unique Tickets Raw Query": {
+      "main": [
+        [
+          {
+            "node": "Exec Unique Tickets Raw",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Unique Tickets Raw": {
+      "main": [
+        [
+          {
+            "node": "Merge All Query Results",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Build Parameters CDR Query": {
+      "main": [
+        [
+          {
+            "node": "Exec Parameters CDR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Parameters CDR": {
+      "main": [
+        [
+          {
+            "node": "Merge All Query Results",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Build Ticket Status Query": {
+      "main": [
+        [
+          {
+            "node": "Exec Ticket Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Ticket Status": {
+      "main": [
+        [
+          {
+            "node": "Merge All Query Results",
+            "type": "main",
+            "index": 6
+          }
+        ]
+      ]
+    },
+    "Build Chat Query": {
+      "main": [
+        [
+          {
+            "node": "Exec Chat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Chat": {
+      "main": [
+        [
+          {
+            "node": "Merge All Query Results",
+            "type": "main",
+            "index": 7
+          }
+        ]
+      ]
+    },
+    "Build Case Email Query": {
+      "main": [
+        [
+          {
+            "node": "Exec Case Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Case Email": {
+      "main": [
+        [
+          {
+            "node": "Merge All Query Results",
+            "type": "main",
+            "index": 8
+          }
+        ]
+      ]
+    },
+    "Merge All Query Results": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Training Query": {
+      "main": [
+        [
+          {
+            "node": "Exec Training",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Training": {
+      "main": [
+        [
+          {
+            "node": "Merge All Query Results",
+            "type": "main",
+            "index": 9
+          }
+        ]
+      ]
+    },
+    "Webhook: Generate Report": {
+      "main": [
+        [
+          {
+            "node": "Extract Report Date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Report Date": {
+      "main": [
+        [
+          {
+            "node": "Compute Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "8442590b0e55dbd54e355747c7c925a75dfcef3563273e7cbd717163cbe23470"
+  }
+}
