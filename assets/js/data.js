@@ -942,6 +942,17 @@ const INSIGHTS_ENDPOINTS = [
   'tracker-email-productivity', 'tracker-appreciation-escalation'
 ];
 
+/* Feeds that take several seconds: the local server answers 202 while it is
+   still fetching them in the background, so ask again until the rows arrive. */
+async function fetchSlowFeed(url) {
+  for (let i = 0; i < 25; i++) {
+    const res = await fetch(url);
+    if (res.status !== 202) return res;
+    await new Promise(r => setTimeout(r, 2000));
+  }
+  throw new Error('timed out: ' + url);
+}
+
 /* HST Fulfilment summary (ResMed only) -- separate fetch since its row shape
    (date/agent/leadSource/status/conversionIssue) doesn't match the generic
    metric_type/agent_name/value shape every other tracker-insight endpoint uses.
@@ -954,7 +965,7 @@ async function fetchHstSummary(from, to) {
     if (to) params.set('to', to);
     const qs = params.toString();
     const url = `${INSIGHTS_BASE}tracker-hst-summary${qs ? '?' + qs : ''}`;
-    const res = await fetch(url);
+    const res = await fetchSlowFeed(url);
     if (!res.ok) throw new Error(`tracker-hst-summary ${res.status}`);
     const data = await res.json();
     const rows = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : []);
@@ -973,7 +984,7 @@ async function fetchHstSummary(from, to) {
    HST charts (renderHstNestedBar). */
 async function fetchHstAllocationReport() {
   try {
-    const res = await fetch(`${INSIGHTS_BASE}tracker-hst-allocation-report`);
+    const res = await fetchSlowFeed(`${INSIGHTS_BASE}tracker-hst-allocation-report`);
     if (!res.ok) throw new Error(`tracker-hst-allocation-report ${res.status}`);
     const data = await res.json();
     const rows = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : []);
@@ -1013,7 +1024,7 @@ async function fetchPsriObDetail(from, to) {
 async function fetchPsriAttendance(from, to) {
   try {
     const params = new URLSearchParams({ from, to });
-    const res = await fetch(`${INSIGHTS_BASE}psri-attendance?${params.toString()}`);
+    const res = await fetchSlowFeed(`${INSIGHTS_BASE}psri-attendance?${params.toString()}`);
     if (!res.ok) throw new Error(`psri-attendance ${res.status}`);
     const data = await res.json();
     const rows = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : []);

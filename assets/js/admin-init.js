@@ -62,6 +62,7 @@ async function handleLogout() {
 
 /* ── NAVIGATION ── */
 function navigateAdmin(view) {
+  document.body.classList.toggle('roster-open', view === 'roster');
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   const navItem = document.querySelector(`.nav-item[data-view="${view}"]`);
   if (navItem) navItem.classList.add('active');
@@ -78,6 +79,7 @@ function navigateAdmin(view) {
     case 'leaderboard': renderLeaderboard(); break;
     case 'insights': renderInsights(); break;
     case 'chatbot': renderChatbot(); break;
+    case 'roster': renderRoster(); break;
   }
 }
 

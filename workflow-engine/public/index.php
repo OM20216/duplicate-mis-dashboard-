@@ -9,6 +9,8 @@
 //   POST /api/run?file=...&trigger=...  -> run from a node (manual)
 //   POST /api/run-schedule              -> run due scheduled workflows
 //   ANY  /webhook/<path>                -> execute workflow by webhook path (same as n8n)
+//   GET  /roster/                       -> Agent Roster page (roster/ folder)
+//   ANY  /roster/api/*                  -> roster server (roster/server.js), signed-in users only
 
 require __DIR__ . '/../src/DB.php';
 require __DIR__ . '/../src/Workflow.php';
@@ -81,6 +83,78 @@ function proxy_webhook(string $path, string $method, array $cfg, string $qs): bo
     return true;
 }
 
+/* Slow n8n feeds under `php -S`: fetched by a background process, because this server
+   answers one request at a time. Sends the rows if they are under 10 minutes old,
+   otherwise 202 so the page asks again. Returns only when the fetch failed. */
+const SLOW_FEEDS = ['psri-attendance', 'tracker-hst-summary', 'tracker-hst-allocation-report'];
+function slow_feed(string $feed, string $qs): void
+{
+    $dir = __DIR__ . '/../storage/slow-feeds';
+    if (!is_dir($dir)) mkdir($dir, 0700, true);
+    foreach (glob("$dir/*") as $old) if (time() - (int) @filemtime($old) > 86400) @unlink($old);
+    $base = realpath($dir) . DIRECTORY_SEPARATOR . $feed . '-' . md5($qs);
+    clearstatcache();
+    $age = fn($f) => is_file($f) ? time() - filemtime($f) : PHP_INT_MAX;
+    if ($age("$base.json") < 600) {
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        readfile("$base.json");
+        exit;
+    }
+    if ($age("$base.fail") < 60) return;
+    if ($age("$base.busy") > 45) {
+        touch("$base.busy");
+        $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+        // not closed on purpose: proc_close would wait for it to finish
+        $GLOBALS['slowFeedJob'] = proc_open([PHP_BINARY, realpath(__DIR__ . '/../tools/fetch-slow-feed.php'), $feed, base64_encode($qs), $base],
+            [['file', $null, 'r'], ['file', $null, 'w'], ['file', $null, 'w']], $pipes);
+    }
+    json_out(['pending' => true], 202);
+}
+
+/* Agent Roster: serves the page and its assets, and passes API calls to the local
+   roster server with the processes this user may see. Always ends the request. */
+function handle_roster(string $projectRoot, string $rawPath, string $method): void {
+    if ($rawPath === '/roster') { header('Location: /roster/' . (($_SERVER['QUERY_STRING'] ?? '') !== '' ? '?' . $_SERVER['QUERY_STRING'] : '')); http_response_code(302); exit; }
+    if (strpos($rawPath, '/roster/api/') !== 0) {
+        $dir = realpath($projectRoot . '/roster');
+        $isPage = in_array($rawPath, ['/roster/', '/roster/index.html'], true);
+        $full = $dir ? realpath($dir . ($isPage ? '/index.html' : substr(rawurldecode($rawPath), strlen('/roster')))) : false;
+        // only the page itself and files really inside roster/assets
+        if (!$full || !is_file($full) || (!$isPage && strpos($full, $dir . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR) !== 0)) json_out(['error' => 'Not found'], 404);
+        $mime = ['html' => 'text/html', 'css' => 'text/css', 'js' => 'application/javascript'];
+        header('Content-Type: ' . ($mime[strtolower(pathinfo($full, PATHINFO_EXTENSION))] ?? 'application/octet-stream') . '; charset=utf-8');
+        header('Cache-Control: no-cache');
+        readfile($full);
+        exit;
+    }
+    $user = Auth::user();
+    if (!$user) json_out(['error' => 'Please sign in again'], 401);
+    if (!$user['access']) json_out(['error' => 'Your account does not have access to the roster'], 403);
+    $headers = ['Content-Type: application/json', 'Expect:'];
+    if (!Auth::isAdmin($user)) $headers[] = 'X-Roster-Processes: ' . json_encode(array_values($user['access']['processes'] ?? []));
+    $base = rtrim(getenv('ROSTER_URL') ?: 'http://127.0.0.1:8090', '/');
+    $qs = $_SERVER['QUERY_STRING'] ?? '';
+    $ch = curl_init($base . substr($rawPath, strlen('/roster')) . ($qs !== '' ? '?' . $qs : ''));
+    curl_setopt_array($ch, [
+        CURLOPT_CUSTOMREQUEST => $method,
+        CURLOPT_HTTPHEADER => $headers,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_PROXY => '',
+        CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_TIMEOUT => 60,
+    ]);
+    if (in_array($method, ['POST', 'PUT'], true)) curl_setopt($ch, CURLOPT_POSTFIELDS, (string) file_get_contents('php://input'));
+    $body = curl_exec($ch);
+    $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    if ($body === false || $status === 0) json_out(['error' => 'The roster server is not running. It starts by itself within a minute, so please refresh shortly.'], 503);
+    http_response_code($status);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo $body;
+    exit;
+}
+
 function serve_static(string $projectRoot, string $uri): bool {
     $map = [
         '/' => '/index.html',
@@ -124,7 +198,10 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 if ($method === 'OPTIONS') { json_out(['ok' => true]); }
 
 $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+$rawPath = $uri;
 $uri = rtrim($uri, '/') ?: '/';
+
+if ($rawPath === '/roster' || strpos($rawPath, '/roster/') === 0) handle_roster((string) $projectRoot, $rawPath, $method);
 
 // React Flow workflow viewer
 if ($uri === '/app.html' && $method === 'GET') {
@@ -257,7 +334,9 @@ if (preg_match('#^/webhook/(.+)$#', $uri, $m)) {
     // have yet (HST sheets, PSRI attendance, sending the ResMed report).
     // ONDC always runs from its local workflow JSON in the React Flow engine.
     $qs = $_SERVER['QUERY_STRING'] ?? '';
-    if ($hookPath !== 'ondc-generate-report' && proxy_webhook($hookPath, $method, $cfg, $qs)) exit;
+    $background = PHP_SAPI === 'cli-server' && $method === 'GET' && in_array($hookPath, SLOW_FEEDS, true);
+    if ($background) slow_feed($hookPath, $qs);
+    if (!$background && $hookPath !== 'ondc-generate-report' && proxy_webhook($hookPath, $method, $cfg, $qs)) exit;
     // Fallback when upstream is unavailable: use the local DB-backed handler.
     if (BuiltinEndpoints::has($hookPath)) {
         try {

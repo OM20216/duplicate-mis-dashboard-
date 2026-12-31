@@ -11,3 +11,6 @@ Thumbs.db
 
 # HST data exports (agent names)
 workflow-engine/snapshots/
+
+# Roster data (agent names, attendance)
+roster/data/

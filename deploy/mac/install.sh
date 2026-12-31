@@ -30,9 +30,13 @@ sudo chown "$(id -un)":staff "$APP"
 rsync -a --delete \
   --exclude .git --exclude /run --exclude /workflow-engine/storage \
   --exclude '/workflow-engine/storage_schedule*' --exclude /workflow-engine/config.local.php \
+  --exclude /roster/data \
   "$SRC/" "$APP/"
 mkdir -p "$RUN" "$ENGINE/storage"
 chmod 700 "$ENGINE/storage"
+# Rosters are copied once; after that the Mac's own rosters are kept.
+[ -d "$APP/roster/data" ] || { [ -d "$SRC/roster/data" ] && cp -R "$SRC/roster/data" "$APP/roster/data"; } || mkdir -p "$APP/roster/data"
+chmod 700 "$APP/roster/data"
 
 if [ ! -f "$ENGINE/config.local.php" ]; then
   if [ -f "$SRC/workflow-engine/config.local.php" ]; then
@@ -61,7 +65,7 @@ fill "$APP/deploy/mac/php-fpm.conf" > "$RUN/php-fpm.conf"
 "$PHP_DIR/sbin/php-fpm" -t --fpm-config "$RUN/php-fpm.conf"
 "$CADDY_BIN" validate --config "$RUN/Caddyfile" --adapter caddyfile >/dev/null
 
-for name in php web scheduler; do
+for name in php roster web scheduler; do
   label="in.openmind.mis.$name"
   plist="/Library/LaunchDaemons/$label.plist"
   fill "$APP/deploy/mac/$label.plist" | sudo tee "$plist" >/dev/null

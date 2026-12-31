@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>in.openmind.mis.roster</string>
+	<key>UserName</key><string>@USER@</string>
+	<key>WorkingDirectory</key><string>@APP@/roster</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@NODE_BIN@</string>
+		<string>@APP@/roster/server.js</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOST</key><string>127.0.0.1</string>
+		<key>PORT</key><string>8090</string>
+		<key>PHP_BIN</key><string>@PHP_DIR@/bin/php</string>
+	</dict>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>StandardOutPath</key><string>@RUN@/roster.log</string>
+	<key>StandardErrorPath</key><string>@RUN@/roster.log</string>
+</dict>
+</plist>

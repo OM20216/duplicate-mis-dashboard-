@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Agent Roster - MIS Command Center</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Ctext x='16' y='23' font-size='18' text-anchor='middle' fill='white' font-family='Segoe UI' font-weight='700'%3EM%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.47.0/tabler-icons.min.css">
+<link rel="stylesheet" href="assets/css/style.css">
+<link rel="stylesheet" href="assets/css/roster.css">
+</head>
+<body>
+
+<!-- PRELOADER -->
+<div id="preloader">
+  <div class="loader-ring"></div>
+  <div class="loader-bar-track"><div class="loader-bar-fill" id="loaderBar"></div></div>
+  <p class="loader-text" id="loaderText">Initializing roster…</p>
+</div>
+
+<!-- APP SHELL -->
+<div id="appShell" class="app-shell" style="display:none;">
+
+  <!-- SIDEBAR -->
+  <aside class="sidebar collapsed" id="sidebar">
+    <div class="sidebar-brand">
+      <i class="ti ti-report-analytics"></i>
+      <div class="sidebar-brand-text">
+        <span class="sidebar-title">MIS Command Center</span>
+        <span class="sidebar-subtitle">Agent Roster</span>
+      </div>
+    </div>
+    <nav class="sidebar-nav" id="sidebarNav">
+      <a class="nav-item" id="navDashboard" href="../index.html" style="display:none;text-decoration:none;" onclick="dashboardLink(this)">
+        <i class="ti ti-arrow-left"></i><span>Back to Dashboard</span>
+      </a>
+      <a class="nav-item active" data-view="roster" onclick="navigateTo('roster')">
+        <i class="ti ti-calendar-event"></i><span>Roster</span>
+      </a>
+      <a class="nav-item" data-view="directory" onclick="navigateTo('directory')">
+        <i class="ti ti-users"></i><span>Agent Directory</span>
+      </a>
+      <a class="nav-item" data-view="rules" onclick="navigateTo('rules')">
+        <i class="ti ti-shield-lock"></i><span>Edit Rules</span>
+      </a>
+    </nav>
+    <div class="sidebar-footer">
+      <div class="user-info">
+        <div class="user-avatar">M</div>
+        <div>
+          <div class="user-name">MIS Roster</div>
+          <div class="user-role">Agent Roster</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- MAIN -->
+  <main class="main-content">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="btn-icon sidebar-toggle" onclick="toggleSidebar()" title="Toggle sidebar">
+          <i class="ti ti-menu-2"></i>
+        </button>
+        <div class="embed-tabs">
+          <button class="embed-tab active" data-view="roster" onclick="navigateTo('roster')">Roster</button>
+          <button class="embed-tab" data-view="directory" onclick="navigateTo('directory')">Agent Directory</button>
+          <button class="embed-tab" data-view="rules" onclick="navigateTo('rules')">Edit Rules</button>
+        </div>
+        <div class="topbar-breadcrumb" id="breadcrumb"><span>Dashboard</span> &rsaquo; <strong>Roster</strong></div>
+        <div class="topbar-period-info" id="topbarPeriodInfo"></div>
+      </div>
+      <div class="topbar-right">
+        <div class="date-range">
+          <label style="font-size:10px;font-weight:700;color:var(--muted);">FROM</label>
+          <input type="date" class="form-input" id="filterFrom" onchange="applyDateRange()" title="From date">
+          <label style="font-size:10px;font-weight:700;color:var(--muted);">TO</label>
+          <input type="date" class="form-input" id="filterTo" onchange="pickDate(this.value)" title="To date">
+          <span style="width:1px;height:20px;background:var(--border);margin:0 4px;"></span>
+          <label style="font-size:10px;font-weight:700;color:var(--muted);">DATE</label>
+          <input type="date" class="form-input" id="rosterDate" onchange="pickDate(this.value)" title="Shows the 1st of this month up to this date">
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="refreshAll()" title="Refresh">
+          <i class="ti ti-refresh"></i>
+        </button>
+        <button class="btn-icon" onclick="exportCsv()" title="Export this table as CSV">
+          <i class="ti ti-file-spreadsheet"></i>
+        </button>
+        <button class="btn-icon" onclick="toggleTheme()" title="Toggle Theme">
+          <i class="ti ti-moon" id="themeIcon"></i>
+        </button>
+      </div>
+    </header>
+
+    <div class="page-container" id="pageContainer">
+
+      <!-- ROSTER VIEW -->
+      <div id="viewRoster" class="page-view active">
+
+        <div class="process-bar">
+          <label class="process-bar-label" for="selectProcess"><i class="ti ti-layers"></i> PROCESS</label>
+          <select class="form-select process-select" id="selectProcess" onchange="selectProcess(this.value)" title="Switch process roster"></select>
+        </div>
+
+        <div class="panel" style="margin-bottom:16px;">
+          <div class="roster-toolbar">
+            <div class="spacer"></div>
+            <button class="btn btn-secondary btn-sm" onclick="exportAllRosters()" title="Download every process roster for all dates between From and To in one CSV">
+              <i class="ti ti-download"></i> Export All Rosters
+            </button>
+            <button class="btn btn-secondary btn-sm" onclick="openGenerateModal()" title="Create full roster for the selected date from the agent directory">
+              <i class="ti ti-wand"></i> Generate Full Roster
+            </button>
+            <button class="btn btn-primary btn-sm" id="btnAddRoster" onclick="openEntryModal()">
+              <i class="ti ti-plus"></i> Add New Roster
+            </button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="roster-table">
+              <thead id="rosterTableHead"></thead>
+              <tbody id="rosterTableBody">
+                <tr><td colspan="14" style="text-align:center;padding:30px;color:var(--muted);">Loading roster…</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="roster-table-footer">
+            <span id="rosterTableFooter"></span>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- DIRECTORY VIEW -->
+      <div id="viewDirectory" class="page-view">
+        <div class="panel">
+          <div class="panel-header"><i class="ti ti-users"></i> Master Agent Directory — Backend SIP / Process / Shift Windows (HH:MM:SS)<span id="directorySource" style="margin-left:auto;"></span></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Agent</th><th>Employee Code</th><th>SIP</th><th>Process</th><th class="num">Default Start</th><th class="num">Default End</th><th class="num">Window</th></tr>
+              </thead>
+              <tbody id="directoryBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- RULES VIEW -->
+      <div id="viewRules" class="page-view">
+        <div class="panel" style="max-width:820px;">
+          <div class="panel-header"><i class="ti ti-shield-lock"></i> Roster Edit-Lock Policy</div>
+          <div class="panel-body" style="font-size:13px;line-height:1.7;" id="rulesBody"></div>
+        </div>
+      </div>
+
+    </div>
+  </main>
+</div>
+
+<!-- ADD / EDIT ENTRY MODAL -->
+<div class="modal-backdrop" id="entryModal">
+  <div class="modal-card">
+    <div class="modal-header">
+      <div><i class="ti ti-calendar-plus"></i><span id="entryModalTitle">Add New Roster Entry</span></div>
+      <button class="btn-icon" onclick="closeModal('entryModal')" title="Close"><i class="ti ti-x"></i></button>
+    </div>
+    <div class="modal-body">
+      <div class="modal-note">
+        <i class="ti ti-database"></i>
+        <span><strong>SIP &amp; Process</strong> come from the backend directory. Pick a shift, or type any <strong>Roster Start</strong> and <strong>Roster End</strong> (for example 10:00 or 10:00:00) for a custom shift.</span>
+      </div>
+      <form id="entryForm" onsubmit="event.preventDefault(); saveEntry()">
+        <input type="hidden" id="fId">
+        <div class="form-grid">
+          <div class="field">
+            <label>Roster Date</label>
+            <input type="date" class="form-input" id="fDate" required>
+          </div>
+          <div class="field">
+            <label>Status</label>
+            <select class="form-select" id="fStatus">
+              <option value="Present">Present</option>
+              <option value="Week Off">Week Off</option>
+              <option value="Leave">Leave</option>
+              <option value="Training">Training</option>
+              <option value="Absent">Absent</option>
+            </select>
+          </div>
+          <div class="field full">
+            <label>Agent (from backend directory)</label>
+            <select class="form-select" id="fAgent" onchange="onAgentSelect()"></select>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnNewAgent" style="margin-top:8px;" onclick="toggleNewAgent(true)"><i class="ti ti-user-plus"></i> Add new agent</button>
+            <div id="newAgentPanel" class="new-agent" style="display:none;" onkeydown="if(event.key==='Enter'&amp;&amp;event.target.tagName==='INPUT'){event.preventDefault();saveNewAgent();}">
+              <div class="form-grid">
+                <div class="field"><label for="naName">Agent name</label><input type="text" class="form-input" id="naName" maxlength="60" placeholder="Full name"></div>
+                <div class="field"><label for="naCode">Employee code</label><input type="text" class="form-input" id="naCode" maxlength="20" placeholder="OM23060"></div>
+                <div class="field"><label for="naProcess">Process</label><select class="form-select" id="naProcess"></select></div>
+                <div class="field"><label for="naSip">SIP (optional)</label><input type="text" class="form-input" id="naSip" maxlength="12" inputmode="numeric"></div>
+              </div>
+              <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="toggleNewAgent(false)">Cancel</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnSaveAgent" onclick="saveNewAgent()"><i class="ti ti-check"></i> Save agent</button>
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label>SIP <i class="ti ti-lock" style="font-size:11px;"></i> Backend</label>
+            <input type="text" class="form-input time-input" id="fSip" readonly disabled>
+          </div>
+          <div class="field">
+            <label>Process <i class="ti ti-lock" style="font-size:11px;"></i> Backend</label>
+            <input type="text" class="form-input" id="fProcess" readonly disabled>
+          </div>
+          <div class="field full">
+            <label>Shift</label>
+            <select class="form-select" id="fShiftOption" onchange="onShiftOptionSelect()"></select>
+          </div>
+          <div class="field full">
+            <label>Usual Process Hours (for reference)</label>
+            <input type="text" class="form-input time-input" id="fShiftWindow" readonly disabled>
+          </div>
+          <div class="field">
+            <label>Break Duration (HH:MM:SS)</label>
+            <input type="text" class="form-input time-input" id="fBreak" value="00:30:00" placeholder="00:30:00">
+          </div>
+          <div class="field">
+            <label>Shift Name (set automatically)</label>
+            <input type="text" class="form-input" id="fShiftName" readonly disabled>
+          </div>
+          <div class="field">
+            <label>Roster Start (HH:MM:SS)</label>
+            <input type="text" class="form-input time-input" id="fStart" value="09:00:00" placeholder="09:00:00" oninput="onShiftTimeInput()">
+          </div>
+          <div class="field">
+            <label>Roster End (HH:MM:SS)</label>
+            <input type="text" class="form-input time-input" id="fEnd" value="18:00:00" placeholder="18:00:00" oninput="onShiftTimeInput()">
+          </div>
+          <div class="field full">
+            <div class="modal-note" style="margin:0;"><i class="ti ti-clock"></i> Calculated shift duration: <strong id="liveDuration" class="time-val">09:00:00</strong></div>
+          </div>
+          <div class="field full">
+            <label style="display:flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font-size:12px;cursor:pointer;"><input type="checkbox" id="fCarry" checked> Carry this shift forward to the next dates (to the end of the month)</label>
+          </div>
+          <div class="field">
+            <label>Actual Login (HH:MM:SS, optional)</label>
+            <input type="text" class="form-input time-input" id="fActualLogin" placeholder="09:01:15">
+          </div>
+          <div class="field">
+            <label>Actual Logout (HH:MM:SS, optional)</label>
+            <input type="text" class="form-input time-input" id="fActualLogout" placeholder="18:02:40">
+          </div>
+          <div class="field full">
+            <label>Remarks</label>
+            <input type="text" class="form-input" id="fRemarks" placeholder="Optional notes (late login, shift swap, approval…)">
+          </div>
+        </div>
+      </form>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary btn-sm" onclick="closeModal('entryModal')">Cancel</button>
+      <button class="btn btn-primary btn-sm" id="btnSaveEntry" onclick="saveEntry()"><i class="ti ti-device-floppy"></i> Save Roster</button>
+    </div>
+  </div>
+</div>
+
+<!-- DETAIL MODAL -->
+<div class="modal-backdrop" id="detailModal">
+  <div class="modal-card">
+    <div class="modal-header">
+      <div><i class="ti ti-file-description"></i><span id="detailModalTitle">Roster Details</span></div>
+      <button class="btn-icon" onclick="closeModal('detailModal')" title="Close"><i class="ti ti-x"></i></button>
+    </div>
+    <div class="modal-body"><div class="detail-grid" id="detailGrid"></div></div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary btn-sm" onclick="closeModal('detailModal')">Close</button>
+      <button class="btn btn-secondary btn-sm" id="detailDeleteBtn" onclick="deleteFromDetail()"><i class="ti ti-trash"></i> Delete</button>
+      <button class="btn btn-primary btn-sm" id="detailEditBtn" onclick="editFromDetail()"><i class="ti ti-pencil"></i> Edit Entry</button>
+    </div>
+  </div>
+</div>
+
+<!-- GENERATE MODAL -->
+<div class="modal-backdrop" id="generateModal">
+  <div class="modal-card" style="width:480px;">
+    <div class="modal-header">
+      <div><i class="ti ti-wand"></i><span>Generate Full Roster</span></div>
+      <button class="btn-icon" onclick="closeModal('generateModal')" title="Close"><i class="ti ti-x"></i></button>
+    </div>
+    <div class="modal-body">
+      <p style="font-size:12px;color:var(--text2);margin-bottom:12px;">
+        Create the <strong id="genProcessLabel"></strong> roster for <strong id="genDateLabel"></strong> with all <strong id="genCount"></strong> agents of this process from the backend directory, using its shift window in HH:MM:SS.
+      </p>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;cursor:pointer;">
+        <input type="checkbox" id="genOverwrite"> Replace existing <span id="genProcessLabel2"></span> roster for this date
+      </label>
+      <div class="modal-note" style="margin-top:14px;margin-bottom:0;">
+        <i class="ti ti-lock"></i> Available only for future dates — today and the last 2 days are frozen.
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary btn-sm" onclick="closeModal('generateModal')">Cancel</button>
+      <button class="btn btn-primary btn-sm" onclick="generateFullRoster()"><i class="ti ti-check"></i> Generate</button>
+    </div>
+  </div>
+</div>
+
+<!-- TOASTS -->
+<div id="toastContainer" class="toast-container"></div>
+
+<script src="assets/js/carry.js"></script>
+<script src="assets/js/roster.js"></script>
+</body>
+</html>

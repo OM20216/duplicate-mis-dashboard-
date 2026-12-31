@@ -22,5 +22,14 @@
     },
     "psri_daily_report_email.json|Daily at 10:30am|2026-12-30|10:30": "2026-12-30T06:08:50+00:00",
     "resmed_tag_correction_notification_email.json|Daily at 9am|2026-12-30|9:0": "2026-12-30T06:08:51+00:00",
-    "resmed_daily_report_email.json|Daily at 10am|2026-12-30|10:0": "2026-12-30T06:08:52+00:00"
+    "resmed_daily_report_email.json|Daily at 10am|2026-12-30|10:0": "2026-12-30T06:08:52+00:00",
+    "combined_summary_daily_job.json|Daily at 9:30am|2026-12-31|9:30": "2026-12-31T06:43:09+00:00",
+    "failed|crm_nihon_mysql.json|MTD Nihon1|2026-12-31|8:0": {
+        "attempts": 3,
+        "at": 1798700710,
+        "error": "Node 'Sent yesterday5' reads a mailbox, which is not connected yet"
+    },
+    "psri_daily_report_email.json|Daily at 10:30am|2026-12-31|10:30": "2026-12-31T06:43:48+00:00",
+    "resmed_tag_correction_notification_email.json|Daily at 9am|2026-12-31|9:0": "2026-12-31T06:43:49+00:00",
+    "resmed_daily_report_email.json|Daily at 10am|2026-12-31|10:0": "2026-12-31T06:43:50+00:00"
 }
