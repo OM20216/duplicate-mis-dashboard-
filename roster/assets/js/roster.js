@@ -633,7 +633,7 @@ function renderRules() {
     </ul>
     <div class="modal-note" style="margin:0;"><i class="ti ti-database"></i>
       Backend directory: <strong>${state.directory.source === 'mysql' ? 'live MIS MySQL' : 'data/agents.json fallback'}</strong> ·
-      Roster storage: <strong>${state.useApi && !state.apiDown ? 'data/rosters.json via local Node API' : 'browser localStorage (offline mode)'}</strong> ·
+      Roster storage: <strong>${state.useApi && !state.apiDown ? 'MIS MySQL, table <code>roster</code>' : 'browser localStorage (offline mode)'}</strong> ·
       Timezone: <strong>${TZ}</strong>.</div>`;
 }
 

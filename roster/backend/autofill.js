@@ -110,4 +110,29 @@ function autoFill({ dir, raw, rosters, today, stamp, fmtSec }) {
   }
   return { changed, filledTo: [...complete].sort().pop() || null };
 }
-module.exports = { autoFill };
+/* Rows for the roster_attendance table: planned shift against what happened, up to today.
+   Unfinished days get a row only once the person has logged in. */
+function attendanceRows({ dir, raw, rosters, from, today, fmtSec }) {
+  const attendance = attendanceByAgent(dir, raw);
+  const complete = new Set(raw.days.filter(d => d < today));
+  const rows = [];
+  for (const date of Object.keys(rosters).filter(d => d >= from && d <= today).sort()) {
+    for (const e of Object.values(rosters[date]).flat()) {
+      if (!e.createdAt) continue; // original sample entry with made-up times; autoFill replaces it
+      if (!e.actualLogin && !complete.has(date)) continue;
+      const g = attendance[`${e.employeeCode}-${e.serviceId}`]?.[date];
+      const fromMis = g && fmtSec(g.login) === e.actualLogin;
+      const total = e.actualLogin && e.actualLogout ? sec(e.actualLogout) - sec(e.actualLogin) : -1;
+      rows.push({
+        date, serviceId: e.serviceId, employeeCode: e.employeeCode, agentName: e.agentName, process: e.process, sip: e.sip,
+        shiftStart: e.shiftStart, shiftEnd: e.shiftEnd, rosterStatus: e.status,
+        attendanceStatus: e.actualLogin ? 'Present' : e.status === 'Present' ? 'Absent' : e.status,
+        actualLogin: e.actualLogin, actualLogout: e.actualLogout, totalTime: total >= 0 ? fmtSec(total) : null,
+        lateBy: e.lateBy, isLate: e.isLate, source: !e.actualLogin ? null : !fromMis ? 'manual' : g.source === 'punch' ? 'biometric' : 'dialer',
+        remarks: e.remarks || ''
+      });
+    }
+  }
+  return rows;
+}
+module.exports = { autoFill, attendanceRows };

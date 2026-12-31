@@ -1,6 +1,6 @@
 /* MIS Command Center — Roster standalone server (zero dependencies)
    Run: node server.js   (or double-click start.bat)
-   Stores rosters in data/rosters.json.
+   Stores rosters in the MIS MySQL table `roster` (backend/store.php); data/rosters.json is a copy.
    Edit-lock rule: TODAY and the previous 2 days (IST) are frozen (read-only).
    Only FUTURE dates (tomorrow onwards) can be created/edited. */
 
@@ -9,7 +9,7 @@ const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
-const { autoFill } = require('./backend/autofill');
+const { autoFill, attendanceRows } = require('./backend/autofill');
 const { planCarry } = require('./assets/js/carry');
 
 const ROOT = __dirname;
@@ -17,6 +17,7 @@ const DATA_DIR = path.join(ROOT, 'data');
 const ROSTERS_FILE = path.join(DATA_DIR, 'rosters.json');
 const BACKUP_FILE = path.join(DATA_DIR, 'rosters.backup.json');
 const AGENTS_FILE = path.join(DATA_DIR, 'agents.json');
+const STORE_PHP = path.join(ROOT, 'backend', 'store.php');
 const DIRECTORY_PHP = path.join(ROOT, 'backend', 'directory.php');
 const MIS_CONFIG = process.env.MIS_CONFIG || path.resolve(ROOT, '..', 'workflow-engine', 'config.local.php');
 const PHP_CANDIDATES = [
@@ -102,31 +103,67 @@ function writeJson(file, obj) {
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
   fs.renameSync(tmp, file);
 }
-function saveRosters(rosters) {
-  try { if (fs.existsSync(ROSTERS_FILE)) fs.copyFileSync(ROSTERS_FILE, BACKUP_FILE); } catch (e) {}
-  writeJson(ROSTERS_FILE, rosters);
-}
-/* Rosters are keyed by DATE -> PROCESS -> entries, so every process has its own roster.
-   Legacy date -> flat array data is migrated in place on first load. */
-function loadRosters() {
-  const raw = readJson(ROSTERS_FILE, {});
-  let changed = false;
-  const out = {};
-  for (const [date, val] of Object.entries(raw)) {
-    if (Array.isArray(val)) {
-      const byProc = {};
-      for (const e of val) {
-        const name = e.process || 'Unknown';
-        (byProc[name] = byProc[name] || []).push(e);
+/* Rosters live in MySQL and are kept in memory as DATE -> PROCESS -> entries.
+   The file is a copy of the last known state, shown (never saved from) if MySQL is down. */
+let cache = null;     // last state read from or written to MySQL
+let cacheAt = 0;
+let queue = Promise.resolve();
+/* Changes and re-reads run one at a time, so none overwrites another. */
+function inTurn(fn) { const run = queue.then(fn); queue = run.catch(() => {}); return run; }
+function store(payload) {
+  return new Promise((resolve, reject) => {
+    const attempt = (i, last) => {
+      if (i >= PHP_CANDIDATES.length) {
+        console.error('Roster database:', last);
+        const err = new Error('The roster database cannot be reached. Nothing was saved. Please try again.');
+        err.status = 503;
+        return reject(err);
       }
-      out[date] = byProc;
-      changed = true;
-    } else if (val && typeof val === 'object') {
-      out[date] = val;
-    }
-  }
-  if (changed) saveRosters(out);
-  return out;
+      const child = execFile(PHP_CANDIDATES[i], [STORE_PHP, MIS_CONFIG], { timeout: 30000, windowsHide: true, maxBuffer: 256 * 1024 * 1024 }, (err, stdout, stderr) => {
+        if (err && err.code === 'ENOENT') return attempt(i + 1, err.message);
+        if (err) return attempt(PHP_CANDIDATES.length, stderr || err.message);
+        try { resolve(JSON.parse(stdout)); } catch (e) { attempt(PHP_CANDIDATES.length, 'unreadable reply'); }
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.end(JSON.stringify(payload));
+    };
+    attempt(0, 'PHP not found');
+  });
+}
+function saveCopy(rosters) {
+  try {
+    if (fs.existsSync(ROSTERS_FILE)) fs.copyFileSync(ROSTERS_FILE, BACKUP_FILE);
+    writeJson(ROSTERS_FILE, rosters);
+  } catch (e) { console.error('Roster copy not written:', e.message); }
+}
+async function readFromDb() { // call only inside inTurn
+  const { entries } = await store({ op: 'load' });
+  const fresh = {};
+  for (const e of entries) ((fresh[e.date] ??= {})[e.process] ??= []).push(e);
+  for (const day of Object.values(fresh)) for (const list of Object.values(day)) list.sort((x, y) => x.agentName.localeCompare(y.agentName));
+  const changed = JSON.stringify(fresh) !== JSON.stringify(cache);
+  cache = fresh;
+  cacheAt = Date.now();
+  if (changed && entries.length) saveCopy(fresh);
+}
+/* For viewing: memory is used at once and refreshed behind the scenes after 30 seconds. */
+async function prepareRead() {
+  if (cache && Date.now() - cacheAt < 30000) return;
+  const refresh = inTurn(() => (cache && Date.now() - cacheAt < 30000 ? null : readFromDb())).catch(() => {});
+  if (!cache) await refresh;
+}
+function loadRosters() { return structuredClone(cache || readJson(ROSTERS_FILE, {})); }
+/* Writes only what differs from MySQL's last known state. Throws if it was not saved. */
+async function saveRosters(rosters) { // call only inside inTurn, after readFromDb
+  const byId = all => new Map(Object.values(all).flatMap(day => Object.values(day).flat()).map(e => [e.id, e]));
+  const before = byId(cache), after = byId(rosters);
+  const upserts = [...after.values()].filter(e => JSON.stringify(e) !== JSON.stringify(before.get(e.id)));
+  const deletes = [...before.keys()].filter(id => !after.has(id));
+  if (!upserts.length && !deletes.length) return;
+  await store({ op: 'save', upserts, deletes });
+  cache = structuredClone(rosters);
+  cacheAt = Date.now();
+  saveCopy(cache);
 }
 function processNames(dir) {
   return (dir.processes || []).map(p => p.process_name).sort();
@@ -186,7 +223,7 @@ function addCustomAgent(dir, input) {
   return agent;
 }
 /* Removes an agent added in this app and their future rosters; past rosters are kept. */
-function removeCustomAgent(employeeCode, serviceId) {
+async function removeCustomAgent(employeeCode, serviceId) {
   const all = readJson(CUSTOM_AGENTS_FILE, []);
   const is = x => x.employeeCode === employeeCode && x.serviceId === serviceId;
   if (!all.some(is)) { const e = new Error('Only agents added in this app can be removed here'); e.status = 404; throw e; }
@@ -196,7 +233,7 @@ function removeCustomAgent(employeeCode, serviceId) {
     if (!lockStatus(d).editable) continue;
     for (const p of Object.keys(day)) { const n = day[p].length; day[p] = day[p].filter(e => !is(e)); removed += n - day[p].length; }
   }
-  if (removed) saveRosters(rosters);
+  if (removed) await saveRosters(rosters);
   writeJson(CUSTOM_AGENTS_FILE, all.filter(x => !is(x)));
   dirCache.data = withCustomAgents(dirCache.data);
   return removed;
@@ -367,13 +404,12 @@ async function generateForDate(date, process, overwrite) {
   }
   kept.sort((x, y) => x.agentName.localeCompare(y.agentName));
   day[process] = kept;
-  saveRosters(rosters);
+  await saveRosters(rosters);
   return kept;
 }
 
 /* ─── Attendance auto-fill ─── reads MIS logins/punches at start and every 15 minutes */
 const ATTENDANCE_PHP = path.join(ROOT, 'backend', 'attendance.php');
-const AUTOFILL_BACKUP = path.join(DATA_DIR, 'rosters.before-autofill.json');
 const AUTOFILL_START = '2026-12-01'; // never create rosters before this date
 const AUTOFILL_EVERY_MS = 15 * 60 * 1000;
 let autoFillStatus = { ok: null, lastRun: null, filledTo: null, message: 'Not run yet' };
@@ -392,6 +428,16 @@ function fetchAttendance(from, to, agents) {
     attempt(0);
   });
 }
+/* Keeps the roster_attendance table in step: sends only rows that changed since the last run. */
+const FILL_ATTENDANCE = false; // off for now: the table stays empty until this is true
+let sentAttendance = new Map();
+async function saveAttendance(rows) {
+  const key = r => `${r.date}|${r.employeeCode}-${r.serviceId}`;
+  const upserts = rows.filter(r => sentAttendance.get(key(r)) !== JSON.stringify(r));
+  if (upserts.length) await store({ op: 'attendance', upserts });
+  sentAttendance = new Map(rows.map(r => [key(r), JSON.stringify(r)]));
+  return upserts.length;
+}
 async function runAutoFill() {
   try {
     const today = todayIST();
@@ -400,13 +446,17 @@ async function runAutoFill() {
     if (from < AUTOFILL_START) from = AUTOFILL_START;
     const dir = await getDirectory();
     const raw = await fetchAttendance(from, today, dir.agents);
-    // no await between load and save, so a roster saved meanwhile is never lost
-    const rosters = loadRosters();
-    const { changed, filledTo } = autoFill({ dir, raw, rosters, today, stamp: nowStamp(), fmtSec });
-    if (changed) {
-      if (!fs.existsSync(AUTOFILL_BACKUP)) fs.copyFileSync(ROSTERS_FILE, AUTOFILL_BACKUP);
-      saveRosters(rosters);
-    }
+    const { changed, filledTo } = await inTurn(async () => {
+      await readFromDb();
+      const rosters = loadRosters();
+      const result = autoFill({ dir, raw, rosters, today, stamp: nowStamp(), fmtSec });
+      if (result.changed) await saveRosters(rosters);
+      if (FILL_ATTENDANCE) {
+        const sent = await saveAttendance(attendanceRows({ dir, raw, rosters, from, today, fmtSec }));
+        console.log(`Attendance table: ${sent} rows sent`);
+      }
+      return result;
+    });
     autoFillStatus = { ok: true, lastRun: nowStamp(), filledTo, message: `${changed} entries updated` };
   } catch (e) {
     autoFillStatus = { ...autoFillStatus, ok: false, lastRun: nowStamp(), message: e.message };
@@ -522,7 +572,7 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'DELETE' && p === '/api/agents') {
     if (!dir.processes.some(x => x.service_id === Number(q.get('serviceId')))) return send(res, 403, { error: 'You do not have access to this process' });
-    const removed = removeCustomAgent(q.get('employeeCode'), Number(q.get('serviceId')));
+    const removed = await removeCustomAgent(q.get('employeeCode'), Number(q.get('serviceId')));
     return send(res, 200, { removedRosters: removed, directory: scopeDirectory(await getDirectory(), req) });
   }
   if (req.method === 'GET' && p === '/api/roster') {
@@ -607,7 +657,7 @@ async function handleApi(req, res, url) {
         put(step.date, next);
       }
     }
-    saveRosters(rosters);
+    await saveRosters(rosters);
     const days = {};
     for (const d of [...touched].sort()) days[d] = rosters[d][process];
     return send(res, 200, { process, days });
@@ -634,7 +684,7 @@ async function handleApi(req, res, url) {
     }
     list.sort((x, y) => x.agentName.localeCompare(y.agentName));
     day[body.process] = list;
-    saveRosters(rosters);
+    await saveRosters(rosters);
     return send(res, 200, { date, process: body.process, entries: list, saved: added.length, ...lockStatus(date) });
   }
   const m = p.match(/^\/api\/roster\/([^/]+)$/);
@@ -651,12 +701,12 @@ async function handleApi(req, res, url) {
       built.id = id;
       built.createdAt = found.list[found.idx].createdAt;
       found.list[found.idx] = built;
-      saveRosters(rosters);
+      await saveRosters(rosters);
       return send(res, 200, { date: found.date, process: found.process, entry: built, ...lockStatus(found.date) });
     }
     if (req.method === 'DELETE') {
       found.list.splice(found.idx, 1);
-      saveRosters(rosters);
+      await saveRosters(rosters);
       return send(res, 200, { date: found.date, process: found.process, deleted: id, ...lockStatus(found.date) });
     }
   }
@@ -666,7 +716,10 @@ async function handleApi(req, res, url) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${PORT}`}`);
   if (url.pathname.startsWith('/api/')) {
-    handleApi(req, res, url).catch(err => send(res, err.status || 400, { error: err.message || 'Server error' }));
+    const run = req.method === 'GET'
+      ? prepareRead().then(() => handleApi(req, res, url))
+      : inTurn(async () => { await readFromDb(); await handleApi(req, res, url); });
+    run.catch(err => send(res, err.status || 400, { error: err.message || 'Server error' }));
     return;
   }
   serveStatic(req, res, url.pathname);

@@ -1,0 +1,51 @@
+CREATE TABLE IF NOT EXISTS roster (
+  roster_date    DATE         NOT NULL,
+  service_id     INT          NOT NULL,
+  employee_code  VARCHAR(50)  NOT NULL,
+  agent_name     VARCHAR(100) NOT NULL,
+  process_name   VARCHAR(100) NOT NULL,
+  sip            BIGINT       NULL,
+  shift_name     VARCHAR(50)  NOT NULL,
+  shift_start    TIME         NOT NULL,
+  shift_end      TIME         NOT NULL,
+  break_duration TIME         NOT NULL,
+  status         VARCHAR(50)  NOT NULL,
+  actual_login   TIME         NULL,
+  actual_logout  TIME         NULL,
+  late_by        TIME         NOT NULL,
+  is_late        TINYINT(1)   NOT NULL DEFAULT 0,
+  remarks        TEXT         NOT NULL,
+  is_auto        TINYINT(1)   NOT NULL DEFAULT 0 COMMENT 'filled from attendance, not entered by a person',
+  is_carried     TINYINT(1)   NOT NULL DEFAULT 0 COMMENT 'shift carried forward from an earlier date',
+  auto_times     TINYINT(1)   NOT NULL DEFAULT 0 COMMENT 'actual times filled from attendance',
+  created_at     DATETIME     NULL,
+  updated_at     DATETIME     NULL,
+  PRIMARY KEY (roster_date, service_id, employee_code),
+  KEY idx_process_date (process_name, roster_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+  COMMENT='Agent roster, written by the dashboard (roster/backend/store.php). Times are IST.';
+
+CREATE TABLE IF NOT EXISTS roster_attendance (
+  attendance_date   DATE         NOT NULL,
+  service_id        INT          NOT NULL,
+  employee_code     VARCHAR(50)  NOT NULL,
+  agent_name        VARCHAR(100) NOT NULL,
+  process_name      VARCHAR(100) NOT NULL,
+  sip               BIGINT       NULL,
+  shift_start       TIME         NOT NULL COMMENT 'planned, from roster',
+  shift_end         TIME         NOT NULL COMMENT 'planned, from roster',
+  roster_status     VARCHAR(50)  NOT NULL COMMENT 'planned, from roster',
+  attendance_status VARCHAR(50)  NOT NULL COMMENT 'Present = came; Absent = planned but no login or punch; else the roster status',
+  actual_login      TIME         NULL,
+  actual_logout     TIME         NULL,
+  total_time        TIME         NULL COMMENT 'login to logout, breaks included',
+  late_by           TIME         NOT NULL,
+  is_late           TINYINT(1)   NOT NULL DEFAULT 0,
+  source            VARCHAR(20)  NULL COMMENT 'dialer, biometric or manual',
+  remarks           TEXT         NOT NULL,
+  created_at        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (attendance_date, service_id, employee_code),
+  KEY idx_process_date (process_name, attendance_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+  COMMENT='Planned roster against actual attendance, one row per agent per day. Filled by the roster server every 15 minutes. Times are IST.';

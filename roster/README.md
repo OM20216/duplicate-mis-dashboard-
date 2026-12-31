@@ -12,7 +12,7 @@ Roster module of the internal dashboard. Open it from the dashboard sidebar (`/r
 
 ## Features
 
-- **Separate roster for every process** (8 processes: Baxter, Infres, LOTS, Nihon, ONDC, PSRI, ResMed, VMM) — switch via the Process dropdown at the top. Each process has the **same format** and its own roster (own agents, backend shift options, Add/Edit/Delete, Generate Full Roster, and CSV export). Rosters are stored by **date + process** (`data/rosters.json`), and an agent can only be saved to their own process roster.
+- **Separate roster for every process** (8 processes: Baxter, Infres, LOTS, Nihon, ONDC, PSRI, ResMed, VMM) — switch via the Process dropdown at the top. Each process has the **same format** and its own roster (own agents, backend shift options, Add/Edit/Delete, Generate Full Roster, and CSV export). Rosters are stored by **date + process** in the MIS MySQL table `roster`, and an agent can only be saved to their own process roster.
 - **Date-wise roster table:** one row per agent and one column per date in the `From`-`To` range (default: 1st of the month to today), with Total Available / Week Offs / Leaves columns per agent on the right. Each cell shows the shift time or status; click it for full details, edit or delete, and future dates have a shift dropdown in the cell that saves for that one person and date. The **All Processes** option combines every process (view-only).
 - **Add new agent:** in the Add New Roster form. Saved in `data/custom-agents.json`, never in MIS; attendance is matched by employee code and SIP from the day they are added. Remove them on the Agent Directory page (future rosters are deleted, past ones kept).
 - **Carry forward:** changing a working shift (dropdown, or Add/Edit with the box ticked) also applies it to that person's next dates until the end of the month. It stops at a later date that already has a different shift and keeps week offs/leaves. Sundays become Week Off for Mon-to-Sat processes. Rules: `assets/js/carry.js`; API: `POST /api/roster/shift`.
@@ -37,7 +37,10 @@ Roster module of the internal dashboard. Open it from the dashboard sidebar (`/r
 | `server.js` | Zero-dependency Node API + static file server; enforces the freeze rule and backend-owned directory fields |
 | `backend/directory.php` | Backend directory service reading live MIS MySQL tables for SIP, process and shift windows |
 | `data/agents.json` | Backend directory snapshot from MySQL `essl_agent_mapping` + `process_shift_schedule` (fallback) |
-| `data/rosters.json` | Persisted rosters (auto-backed up to `rosters.backup.json` on each save) |
+| `backend/schema.sql` | The MySQL tables: `roster` (saved rosters) and `roster_attendance` (planned shift against actual attendance per agent per day, empty for now; with `FILL_ATTENDANCE = true` in `server.js` it is refilled every 15 minutes for the last 5 weeks) |
+| `backend/store.php` | Reads and writes those tables; each save is all or nothing |
+| `data/rosters.json` | Local copy of the table (previous copy in `rosters.backup.json`), shown if MySQL is down; never saved from |
+| `data/custom-agents.json` | Agents added in the app (still a file, not in MySQL) |
 | `start.bat` | Starts the Node server and prints shareable LAN/Tailscale links |
 | `allow-firewall.bat` | One-time admin step to allow inbound TCP 8090 through Windows Firewall |
 
