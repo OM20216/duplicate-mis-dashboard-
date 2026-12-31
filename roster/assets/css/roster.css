@@ -199,6 +199,9 @@
 .embed-tabs { display: none; gap: 4px; }
 .embedded .embed-tabs { display: flex; }
 .embedded .sidebar, .embedded .sidebar-toggle, .embedded .topbar-breadcrumb, .embedded [onclick="toggleTheme()"] { display: none; }
+/* Everyone but admins: no buttons that change anything */
+.view-only #btnAddRoster, .view-only [onclick="openGenerateModal()"], .view-only [data-view="rules"],
+.view-only #detailEditBtn, .view-only #detailDeleteBtn, .view-only [onclick^="removeAgent"] { display: none; }
 /* The dashboard already chose the process: no second choice here */
 .one-process .process-bar, .one-process [onclick="exportAllRosters()"] { display: none; }
 .embed-tab {

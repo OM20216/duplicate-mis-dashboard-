@@ -132,6 +132,10 @@ function handle_roster(string $projectRoot, string $rawPath, string $method): vo
     if (!$user) json_out(['error' => 'Please sign in again'], 401);
     if (!$user['access']) json_out(['error' => 'Your account does not have access to the roster'], 403);
     $headers = ['Content-Type: application/json', 'Expect:'];
+    // Only admins may change rosters; everyone else can view them.
+    $canEdit = Auth::isAdmin($user);
+    header('X-Roster-Can-Edit: ' . ($canEdit ? '1' : '0'));
+    if (!$canEdit && $method !== 'GET') json_out(['error' => 'View only: only an admin can change the roster'], 403);
     // Processes the user may see, narrowed to the one selected on the dashboard.
     $allowed = Auth::isAdmin($user) ? null : array_values($user['access']['processes'] ?? []);
     $chosen = json_decode($_SERVER['HTTP_X_ROSTER_SELECTED'] ?? '', true);

@@ -18,11 +18,13 @@ const LS_DATA = 'mis_roster_local_data';
 const LS_THEME = 'mis_dashboard_theme';
 const CUSTOM_SHIFT = 'Custom Shift||';
 const LATE_SHIFT = { start: '14:00:00', end: '23:59:00' }; // offered in every process
+const VIEW_ONLY = 'View only. Only an admin can change the roster.';
 const ALL = 'All Processes'; // combined read-only view of every process roster
 
 let state = {
   useApi: location.protocol !== 'file:',
   apiDown: false,
+  canEdit: true, // the dashboard says no for everyone but admins, and refuses their changes too
   today: '',
   frozenFrom: '',
   editableFrom: '',
@@ -75,6 +77,7 @@ function windowInfo() {
   };
 }
 function lockStatus(date) {
+  if (!state.canEdit) return { editable: false, reason: VIEW_ONLY };
   const w = windowInfo();
   if (date <= w.today) {
     const days = diffDays(w.today, date);
@@ -178,6 +181,11 @@ async function api(path, options = {}) {
       headers: { 'Content-Type': 'application/json', ...(SELECTED.length ? { 'X-Roster-Selected': JSON.stringify(SELECTED) } : {}) },
       ...options
     });
+    const canEdit = res.headers.get('X-Roster-Can-Edit');
+    if (canEdit !== null) {
+      state.canEdit = canEdit === '1';
+      document.documentElement.classList.toggle('view-only', !state.canEdit);
+    }
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && IN_DASHBOARD) { window.top.location.href = '/index.html'; throw new Error('Please sign in again'); }
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -265,6 +273,7 @@ async function boot() {
   if (fromEl) { fromEl.min = state.minBrowseDate; fromEl.max = state.maxBrowseDate; fromEl.value = state.fromDate; }
   if (toEl) { toEl.min = state.minBrowseDate; toEl.max = state.maxBrowseDate; toEl.value = state.toDate; }
   document.getElementById('topbarPeriodInfo').innerHTML =
+    !state.canEdit ? '<span class="tpi-label"><strong>View only</strong></span>' :
     `<span class="tpi-label">Frozen (IST): <strong>${state.frozenFrom}</strong> &rarr; <strong>${state.today}</strong> · Editable: <strong>${state.editableFrom}</strong> onwards</span>`;
   document.getElementById('loaderBar').style.width = '70%';
 
@@ -650,6 +659,7 @@ function shiftOptionsFor(sid) {
 }
 /* Add works from any view: a locked selected date falls back to the first editable date */
 function openEntryModal(entryId, date) {
+  if (!state.canEdit) { toast(VIEW_ONLY, 'error'); return; }
   if (entryId && !state.editable) { toast(state.lockReason, 'error'); return; }
   const entry = entryId ? state.entries.find(x => x.id === entryId) : null;
   document.getElementById('entryModalTitle').textContent =
