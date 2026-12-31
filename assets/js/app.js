@@ -88,11 +88,13 @@ function renderRoster() {
   const view = document.getElementById('viewRoster');
   let frame = view.querySelector('iframe');
   if (!frame) {
-    const proc = new URLSearchParams(location.search).get('process') || '';
+    // follows the process selected on the dashboard; admin.html has none and shows all
+    const proc = new URLSearchParams(location.search).get('process');
+    const procs = proc === 'Facility' ? FACILITY_PROCESSES : proc ? [proc] : [];
     frame = document.createElement('iframe');
     frame.className = 'roster-frame';
     frame.title = 'Agent Roster';
-    frame.src = 'roster/?embed=1&process=' + encodeURIComponent(proc);
+    frame.src = 'roster/?embed=1' + procs.map(p => '&process=' + encodeURIComponent(p)).join('');
     const note = document.createElement('p');
     note.className = 'roster-loading';
     note.textContent = 'Loading roster…';

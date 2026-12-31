@@ -72,7 +72,7 @@
       const allProcesses = [...processList, 'Facility'].sort();
       const options = ['<option value="__admin__">← Admin Overview</option>']
         .concat(allProcesses.map(p => `<option value="${p}" ${p === proc ? 'selected' : ''}>${p}</option>`));
-      switcherEl.innerHTML = `<select class="form-select w-full" id="adminProcessSwitcherSelect" onchange="const v=this.value; location.href = v==='__admin__' ? 'admin.html' : 'process.html?process='+encodeURIComponent(v);">${options.join('')}</select>`;
+      switcherEl.innerHTML = `<select class="form-select w-full" id="adminProcessSwitcherSelect" onchange="const v=this.value; location.href = v==='__admin__' ? 'admin.html' : processUrl(v);">${options.join('')}</select>`;
       switcherEl.style.display = 'flex';
     } else if (switcherEl && access.processes.length > 1) {
       // Dropdown instead of a row of pill buttons -- with several processes
@@ -80,7 +80,7 @@
       // compacted layout. A single select stays a fixed width regardless of
       // how many processes the user has access to.
       const options = access.processes.map(p => `<option value="${p}" ${p === proc ? 'selected' : ''}>${p}</option>`);
-      switcherEl.innerHTML = `<select class="form-select w-full" id="userProcessSwitcherSelect" onchange="location.href='process.html?process='+encodeURIComponent(this.value);">${options.join('')}</select>`;
+      switcherEl.innerHTML = `<select class="form-select w-full" id="userProcessSwitcherSelect" onchange="location.href=processUrl(this.value);">${options.join('')}</select>`;
       switcherEl.style.display = 'flex';
     }
 
@@ -93,11 +93,19 @@
     document.getElementById('preloader').classList.add('hide');
     document.getElementById('appShell').style.display = 'flex';
 
-    navigateTo('dashboard');
+    const openRoster = location.hash === '#roster';
+    history.replaceState(null, '', location.pathname + location.search);
+    navigateTo(openRoster ? 'roster' : 'dashboard');
   } catch (e) {
     fail(`Failed to load data: ${e.message}`);
   }
 })();
+
+/* Switching process while the roster is open opens the new process's roster. */
+function processUrl(proc) {
+  return 'process.html?process=' + encodeURIComponent(proc)
+    + (document.body.classList.contains('roster-open') ? '#roster' : '');
+}
 
 async function handleLogout() {
   await window.AUTH.signOut();

@@ -199,6 +199,8 @@
 .embed-tabs { display: none; gap: 4px; }
 .embedded .embed-tabs { display: flex; }
 .embedded .sidebar, .embedded .sidebar-toggle, .embedded .topbar-breadcrumb, .embedded [onclick="toggleTheme()"] { display: none; }
+/* The dashboard already chose the process: no second choice here */
+.one-process .process-bar, .one-process [onclick="exportAllRosters()"] { display: none; }
 .embed-tab {
   padding: 6px 11px; border: 1px solid transparent; border-radius: var(--radius-sm); background: none;
   color: var(--text2); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer;

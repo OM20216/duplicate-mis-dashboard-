@@ -11,6 +11,9 @@ const BASE = location.pathname.replace(/[^/]*$/, ''); // '/' on its own, '/roste
 const IN_DASHBOARD = BASE === '/roster/';
 const EMBEDDED = IN_DASHBOARD && window.parent !== window && new URLSearchParams(location.search).has('embed');
 if (EMBEDDED) document.documentElement.classList.add('embedded');
+// The process selected on the dashboard (three for Facility, none on the admin page).
+// Sent with every request, so the server returns and accepts only these.
+const SELECTED = EMBEDDED ? new URLSearchParams(location.search).getAll('process').filter(Boolean) : [];
 const LS_DATA = 'mis_roster_local_data';
 const LS_THEME = 'mis_dashboard_theme';
 const CUSTOM_SHIFT = 'Custom Shift||';
@@ -172,7 +175,7 @@ async function api(path, options = {}) {
   if (!state.useApi || state.apiDown) throw new Error('API_UNAVAILABLE');
   try {
     const res = await fetch(BASE + path.replace(/^\//, ''), {
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(SELECTED.length ? { 'X-Roster-Selected': JSON.stringify(SELECTED) } : {}) },
       ...options
     });
     const data = await res.json().catch(() => ({}));
@@ -247,7 +250,10 @@ async function boot() {
   }
 
   const wanted = new URLSearchParams(location.search).get('process');
-  if (processNames().includes(wanted)) state.currentProcess = wanted;
+  if (SELECTED.length && !processNames().length) throw new Error(`there is no roster for ${SELECTED.join(', ')}`);
+  if (SELECTED.length > 1) state.currentProcess = ALL;
+  else if (processNames().includes(wanted)) state.currentProcess = wanted;
+  document.documentElement.classList.toggle('one-process', SELECTED.length === 1);
   processOptions();
   const dateInput = document.getElementById('rosterDate');
   dateInput.min = state.minBrowseDate;

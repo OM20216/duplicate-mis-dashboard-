@@ -132,7 +132,14 @@ function handle_roster(string $projectRoot, string $rawPath, string $method): vo
     if (!$user) json_out(['error' => 'Please sign in again'], 401);
     if (!$user['access']) json_out(['error' => 'Your account does not have access to the roster'], 403);
     $headers = ['Content-Type: application/json', 'Expect:'];
-    if (!Auth::isAdmin($user)) $headers[] = 'X-Roster-Processes: ' . json_encode(array_values($user['access']['processes'] ?? []));
+    // Processes the user may see, narrowed to the one selected on the dashboard.
+    $allowed = Auth::isAdmin($user) ? null : array_values($user['access']['processes'] ?? []);
+    $chosen = json_decode($_SERVER['HTTP_X_ROSTER_SELECTED'] ?? '', true);
+    if (is_array($chosen)) {
+        $chosen = array_values(array_filter($chosen, 'is_string'));
+        $allowed = $allowed === null ? $chosen : array_values(array_intersect($allowed, $chosen));
+    }
+    if ($allowed !== null) $headers[] = 'X-Roster-Processes: ' . json_encode($allowed);
     $base = rtrim(getenv('ROSTER_URL') ?: 'http://127.0.0.1:8090', '/');
     $qs = $_SERVER['QUERY_STRING'] ?? '';
     $ch = curl_init($base . substr($rawPath, strlen('/roster')) . ($qs !== '' ? '?' . $qs : ''));
